@@ -1,0 +1,13 @@
+{
+  "id": "vip_dog",
+  "title": "Der VIP-Pudel",
+  "location": "dog_park",
+  "minigameId": "dog_park_labyrinth",
+  "durationDays": 3,
+  "upkeepEffect": "barking_heat_risk",
+  "outcomes": [
+    { "type": "ransom", "cash": 4500, "isMarkedCash": true, "heat": 15 },
+    { "type": "pub_fence", "cash": 2800, "isMarkedCash": false, "status": 25 }
+  ],
+  "twist": { "id": "police_chief_dog", "chance": 0.10 }
+}
