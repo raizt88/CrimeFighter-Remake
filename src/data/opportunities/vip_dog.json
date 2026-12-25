@@ -3,7 +3,10 @@
   "title": "Der VIP-Pudel",
   "location": "dog_park",
   "minigameId": "dog_park_labyrinth",
+  "minVersion": "v0.2",
+  "tier": 2,
   "durationDays": 3,
+  "unlockCost": 400,
   "upkeepEffect": "barking_heat_risk",
   "outcomes": [
     { "type": "ransom", "cash": 4500, "isMarkedCash": true, "heat": 15 },

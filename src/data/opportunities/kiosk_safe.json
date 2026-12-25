@@ -1,0 +1,14 @@
+{
+  "id": "kiosk_safe",
+  "title": "Hinterzimmer-Kasse am Kiosk",
+  "location": "kiosk",
+  "minigameId": "safe_crack",
+  "minVersion": "v0.1",
+  "tier": 1,
+  "durationDays": 2,
+  "unlockCost": 150,
+  "outcomes": [
+    { "type": "clean_loot", "cash": 850, "isMarkedCash": false, "heat": 8, "status": 8 },
+    { "type": "quick_grab", "cash": 450, "isMarkedCash": false, "heat": 5, "status": 3 }
+  ]
+}

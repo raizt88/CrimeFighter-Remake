@@ -13,16 +13,15 @@ Modernes Remake des deutschen DOS-Klassikers **Crime Fighter (1993, Dr. Peter St
 ## 2. Tech-Stack, Architektur & Asset-Pipeline
 
 ### Kern-Stack (Web / TypeScript)
-* **Renderer / Engine:** **PixiJS v8** (extrem schnell, WebGL/WebGPU, knackscharfes Pixel-Art-Scaling, offizielle `pixijs-skills` für AI-Agenten) **+ React & Tailwind CSS** für alle Menüs, Inventare, Zeitung, Schwarzes Brett und HUD.
-  * *Alternative:* **Phaser 4** (falls Tilemaps, Lichtkegel/`Cone Lights` und Filter out-of-the-box gewünscht sind) oder **Godot 4 + Godot AI (MCP)** (falls ein visueller Editor bevorzugt wird).
-* **Sprache:** TypeScript (optimal für schnelles Prototyping und AI-Coding-Agenten; Rust/Bevy wurde wegen hoher Reibung bei UI und Prototyping bewusst verworfen).
+* **Renderer / Engine (Fix gesetzt):** **PixiJS v8** (extrem schnell, WebGL/WebGPU, knackscharfes Pixel-Art-Scaling, lokale `.agents/skills/pixijs/`) **+ React & Tailwind CSS** für alle Menüs, Inventare, Zeitung, Schwarzes Brett und HUD. *(Frühere Alternativen wie Phaser 4 / Godot 4 werden zugunsten von PixiJS v8 + Headless-TS nicht weiterverfolgt.)*
+* **Sprache & Tooling:** TypeScript + `npm` + `vite` + `vitest`.
 * **Desktop-Option:** Später bei Bedarf über Tauri/Electron als `.exe` paketierbar.
 
 ### Architektur-Prinzipien (von Tag 1)
-* **Headless-Engine + Seeded RNG:** Die gesamte Spiellogik (Karte, Pathfinding, Polizei-KI, Heat, Ökonomie, `OpportunityManager`) lebt strikt getrennt von PixiJS und React in reinem TypeScript und nutzt einen deterministischen Zufalls-Seed.
-  * *Vorteile:* KI-Agenten können die Logik per Unit-Test prüfen, Balancing lässt sich über 1.000 simulierte Runs headless testen, und Savegames sind schlicht ein JSON-Snapshot.
+* **Headless-Engine + Seeded RNG:** Die gesamte Spiellogik (Karte, Pathfinding, Polizei-KI, Heat, Ökonomie, `OpportunityManager`) lebt strikt getrennt von PixiJS und React in reinem TypeScript und nutzt einen deterministischen Zufalls-Seed (`createRng`).
+  * *Vorteile:* KI-Agenten können die Logik per Unit-Test prüfen, Balancing lässt sich über 1.000 simulierte Runs headless testen (`npm run sim`), und Savegames sind schlicht ein JSON-Snapshot mit `schemaVersion`.
 * **Minispiel-Plugin-Vertrag:** Jedes Echtzeit-Minispiel liegt gekapselt in einem eigenen Modul (z. B. `/minigames/police-chase`, `/minigames/safe-crack`) mit eigenem PixiJS-Stage-Container und eigener Steuerung. Es kommuniziert nur über feste Schnittstellen mit dem Hauptspiel, sodass pro Patch neue Minispiele ohne Umbau an Karte oder UI angedockt werden können:
-  * *Eingang (`MinigameContext`):* Crew-Stats, relevante Items/Perks, aktuelles Heat-Level, RNG-Seed.
+  * *Eingang (`MinigameContext`):* Crew-Stats, relevante Items/Perks, aktuelles Heat-Level, RNG-Seed sowie optional `opportunityId`, `difficulty` und `activeFlags`. `mount(...)` unterstützt asynchrone PixiJS-v8-Initialisierung (`void | Promise<void>`) mit sauberem `destroy()`-Abbruchschutz.
   * *Ausgang (`MinigameResult`):*
     ```ts
     export interface MinigameResult {
@@ -30,6 +29,7 @@ Modernes Remake des deutschen DOS-Klassikers **Crime Fighter (1993, Dr. Peter St
       lootCash: number;
       isMarkedCash: boolean;
       heatDelta: number;
+      statusDelta?: number;
       injuries?: { memberId: string; severity: number }[];
       triggeredFlags?: string[]; // z. B. "police_chief_dog" oder "ultras_angered"
     }
@@ -37,11 +37,12 @@ Modernes Remake des deutschen DOS-Klassikers **Crime Fighter (1993, Dr. Peter St
 
 ### Asset-, VFX- & Audio-Pipeline + Stil-Kohärenz
 * **Schutz gegen „Mixels“ (Verbindliche Stil-Regeln):**
-  * Feste interne Canvas-Auflösung (z. B. `480 × 270`, ganzzahlig skalierbar auf 1080p/1440p).
+  * **PixiJS-Welt & Minispiele:** Feste interne Canvas-Auflösung (`480 × 270`, ganzzahlig skalierbar mit `nearest` / `roundPixels: true` auf 1080p/1440p).
+  * **React-UI-Ebene:** Läuft als klares Noir-Dossier-/Zeitungs-Overlay bzw. Rahmen-HUD neben/über dem ganzzahlig skalierten Canvas (für knackige Lesbarkeit deutscher Texte statt Vermischung zweier Pixelraster).
   * Verbindliche Noir-Farbpalette (24–32 Farben), die von allen Pixel-Assets, Generatoren und Shadern eingehalten wird.
 * **Pixelorama:** 2D-Pixel-Art-Editor für Stadtkarten-Tilesets, Gebäude, Icons, Porträts und Fahrzeuge.
 * **Yohaku:** Lokaler Agent-Skill (Node 18+) für stimmungsvolle, prozedurale Pixel-Art-Location-Backdrops inkl. 12-Sekunden-Loop und dynamischer Tageszeit-/Lichtstimmung (z. B. Regen-Gasse, Bank bei Nacht, Unterschlupf).
-* **PixelFX (`patch-gg/pixelfx`):** Prozedurale Pixel-Art-VFX mit 2-Buffer-Rendering (`color` + `light`) für Blaulicht, Mündungsfeuer, Funken, Safe-Effekte und Beute-Feedback (läuft nativ auf PixiJS/Canvas).
+* **PixelFX (`patch-gg/pixelfx`):** Prozedurale Pixel-Art-VFX (ab v0.2/v0.4 als Polish-Integration vorgesehen; in v0.1 genügen native PixiJS-v8-Filter/Graphics für Blaulicht & Funken).
 * **ACE-Step 1.5:** Lokale Open-Source-Musik-KI für eigenen 90er-Noir-/Synthwave-Soundtrack.
 * **Bewusst weggelassen:** 3D-Repos (Terrain3D, GodotOceanWaves, TRELLIS, Material Maker, Jolt Physics) und Three.js.
 
@@ -74,18 +75,21 @@ Das Original kombinierte **4 Spielebenen**, die vollständig erhalten und modern
 
 Gewählter Ansatz: **Hybrid aus Klick-Routing + kompaktem Taktik-Grid mit Interrupts**.
 
-* **Kompakte Stadtkarte:** Dichtes Raster (`18 × 14` Felder) mit zwei Straßentypen:
-  * **Hauptstraßen:** Schnell (v. a. mit Auto), aber hohe Polizeidichte.
-  * **Gassen / Hinterhöfe:** Langsamer bzw. nur zu Fuß, dafür keine Streifenwagen.
-* **Klick-Routing mit Vorschau:** Ziel anklicken → automatische Wegberechnung mit Anzeige der **Schrittkosten** und farblich markierten Gefahrenzonen (Sichtkegel von Streifen).
-* **Gleichzeitige Bewegung & Interrupt:** Figur zieht Feld für Feld automatisch; pro Schritt rücken Polizeistreifen 1 Feld weiter. Bei Sichtkontakt oder Abfangen an einer Kreuzung **bricht die Bewegung sofort ab** → klassische Polizeikontrolle (*Pass zeigen, Bestechen, Flucht-Labyrinth oder Kampf*).
-* **Kalkulierbare Spannung (skaliert mit Heat):**
-  * Zivilstreifen (`?`-Marker auf Hauptstraßen bei höherem Heat, enttarnen sich erst 1–2 Felder vorher).
-  * Nach einem Coup ziehen Streifen aktiv Richtung Tatort (Rückweg zum Unterschlupf wird riskant).
+* **Kompakte Stadtkarte:** Dichtes Raster (`18 × 14` Felder) mit klaren Straßentypen und ganzzahligem Aktionsbudget (`DAILY_AP_BASE = 28` AP/Tag):
+  * **Hauptstraßen:** Zu Fuß `1` Feld pro AP/Polizei-Tick; mit Sportwagen `2` Hauptstraßen-Felder pro AP/Polizei-Tick (Integer-Kosten, kein `0.5`-Rundungsrisiko), aber hohe Polizeidichte.
+  * **Gassen / Hinterhöfe:** Nur zu Fuß (`1` Feld/AP), unpassierbar für Sportwagen, dafür keine Streifenwagen.
+  * **Softlock-Schutz bei `AP = 0`:** Ist das Tagesbudget außerhalb des Unterschlupfs aufgebraucht, greift ein automatischer Nacht-Rückzug durch Hinterhöfe in den Unterschlupf (`+5` Heat) statt eines blockierten Feldes; im Pleite-/Festnahme-Fall bleibt ein Low-Heat-Kiosk-Notcoup als Fail-Forward verfügbar.
+* **Klick-Routing mit Vorschau:** Ziel anklicken → deterministische Wegberechnung mit Anzeige der **Schrittkosten (AP)** und farblich markierten Gefahrenzonen (gerichtete Sichtkegel von Streifen & unenttarnte `?`-Zivilstreifen).
+* **Gleichzeitige Bewegung & Interrupt:** Figur zieht Feld für Feld automatisch; pro AP-Tick rücken Polizeistreifen `1` Feld auf Hauptstraßen weiter. Bei Sichtkontakt im gerichteten Kegel (gestaffelt nach Heat-Stufe) oder Abfangen auf demselben Feld **bricht die Bewegung sofort ab** → klassische Polizeikontrolle (*Falscher Pass, Bestechen, Flucht-Labyrinth oder Kampf*). Nach bestandener Kontrolle gilt ein **3-Schritte-Cooldown** auf diese Streife, um Endlos-Interrupts auszuschließen.
+* **Heat-Skalierung (0–100), Decay & Razzia-Flucht:**
+  * **Stufen 0–99:** Steigende Streifenzahl (`2 → 5`), Sichtweite (`2 → 4`), Kontrollchance und Zivilstreifen (`?`-Marker ab Heat `20`, Enttarnung bei `1–2` Feldern Distanz).
+  * **Nach einem Coup:** Streifen ziehen für `12` Schritte bevorzugt Richtung Tatort (Rückweg zum Unterschlupf wird riskant).
+  * **Heat-Abbau:** Passiver Nacht-Abbau (`−4` Heat pro Tag, `−10` an einem ruhigen Tag ohne Coup im Unterschlupf).
+  * **Heat = 100 (Razzia-Flucht):** Sofortige Großrazzia erzwingt das `police_chase`-Fluchtminispiel; gelingt die Flucht, sinkt Heat auf `65` (Run läuft unter Hochdruck weiter), bei `busted` endet der Run / droht Haftstrafe.
 * **Item- & Perk-Synergien (ausbalanciert):**
-  * *Polizeifunk-Scanner:* Deckt Zivilstreifen auf.
-  * *Falscher Pass:* Hat **Haltbarkeit** (z. B. 2 Kontrollen, danach verbrannt) und/oder eine mit dem Heat sinkende Erfolgschance (ab Heat 60 kennen die Streifen dein Gesicht → nur noch Bestechung, Tarnung oder Flucht).
-  * *Sportwagen:* Halbe Schrittkosten auf Hauptstraßen, aber keine Gassen.
+  * *Polizeifunk-Scanner:* Deckt Zivilstreifen sofort auf.
+  * *Falscher Pass:* Hat **Haltbarkeit** (z. B. 2 Kontrollen, danach verbrannt) und sinkende Erfolgschance mit steigendem Heat (ab Heat `60` kennen die Streifen dein Gesicht → nur noch Bestechung, Tarnung oder Flucht).
+  * *Sportwagen:* `2` Hauptstraßen-Felder pro AP-Tick, aber keine Gassen.
 
 ---
 
@@ -126,8 +130,8 @@ Um die Entwicklung sauber zu halten und dennoch alle eigenständigen Minispiele 
 
 | Version | Neue Echtzeit-Minispiele | Kern-Features & Systeme |
 | :--- | :--- | :--- |
-| **v0.1 – Vertical Slice** | **1. Polizeiflucht-Labyrinth** (Interrupt)<br>**2. 8-Sek.-Tresorknacken** (Bank) | Headless-TS-Engine + Seeded RNG, Minispiel-Plugin-Vertrag, `18 × 14`-Raster (Hauptstraßen/Gassen), Klick-Routing mit Sichtkegeln, Heat-Basis, feste Pixel-Auflösung + Noir-Palette, 4–5 Basis-Orte (Unterschlupf, Pub, Waffenladen, Bank). |
-| **v0.2 – Unterwelt & Druck** | **3. Hundepark-Labyrinth** (Leckerli-Mechanik für VIP-Pudel) | `OpportunityManager` (Schwarzes Brett + Rotation), **Morgenzeitung als Telegraphing**, **Crew-Marotten** (1 Perk + 1 Macke), **markiertes vs. sauberes Geld** (Duds-Dave & Casino), falscher Pass mit Haltbarkeit / Heat-Skalierung. |
+| **v0.1 – Vertical Slice** | **1. Polizeiflucht-Labyrinth** (Interrupt & Razzia)<br>**2. 8-Sek.-Tresorknacken** (Bank & Kiosk) | Headless-TS-Engine + Seeded RNG, Minispiel-Plugin-Vertrag, `18 × 14`-Raster (Hauptstraßen/Gassen), Klick-Routing mit gerichteten Sichtkegeln, Heat-Balancing (`0–100` inkl. Razzia-Flucht), `OpportunityManager` (headless + v0.1-Coups), feste Pixel-Auflösung (`480 × 270`) + Noir-Palette, 5 Basis-Orte (Unterschlupf, Pub, Waffenladen, Bank, Kiosk). |
+| **v0.2 – Unterwelt & Druck** | **3. Hundepark-Labyrinth** (Leckerli-Mechanik für VIP-Pudel) | Schwarzes-Brett-UI + VIP-Pudel-Coup (`vip_dog`), **Morgenzeitung als Telegraphing**, **Crew-Marotten** (1 Perk + 1 Macke), **markiertes vs. sauberes Geld** (Duds-Dave & Casino), falscher Pass mit Haltbarkeit / Heat-Skalierung, `pixelfx`-Integration. |
 | **v0.3 – Der große Coup** | **4. Stadion-Flucht** („Einfrieren & Winken“-Taschenlampen)<br>*(optional: Taschendiebstahl am Bahnhof)* | **3-Akt-Heist-Struktur** (wählbares Tag-14-Finale + 2–3 Vorbereitungs-Bausteine), eigenständiger **Taktik-Kampf** (Wachen & rivalisierende Gangs mit Reichweite/Präzision), Zivilstreifen-Eskalation. |
 | **v0.4 – Eskalation & Kult** | **5. Golfcart- & Rasensprenger-Verfolgung** (Stadtrat)<br>**6. Postzug-Überfall** (Container aufs Gleis + Taktik-Kampf) | Kredithai (inkl. Übernahme-Mechanik), Anwalt/Justiz-System, Hotel & Flughafen (Schmuggel), vollständiges Perk- & Fahrzeug-Set. |
 | **v1.0 – Noir-Finish & Classic+** | Feinschliff & Varianten für alle 6+ Minispiele | **Gescheiterte Runs als Rivalen-Gangs**, Yohaku-Backdrops, PixelFX-Feinschliff, ACE-Step-1.5-Soundtrack, Meta-Progression, Modus-Toggle („Dynamische Stadt“ vs. „Freie Karte“ / Classic+-Basis). |
@@ -136,6 +140,6 @@ Um die Entwicklung sauber zu halten und dennoch alle eigenständigen Minispiele 
 
 ## 7. Direkte Einstiegspunkte für die nächste Session
 
-1. **Projekt-Setup & Ordnerstruktur für v0.1 anlegen:** Vite + TypeScript + PixiJS v8 + React/Tailwind + `pixelfx`, strikte Trennung in `/engine` (headless), `/minigames` (Plugin-Module) und `/ui` (React).
-2. **Heat- & Grid-Balancing für v0.1 ausarbeiten:** Exakte Heat-Stufen (0–100), Schrittkosten-Tabelle, Sichtkegel-Regeln und Zivilstreifen-Formel definieren.
-3. **Erster spielbarer Prototyp (v0.1):** `18 × 14`-Noir-Karte mit Klick-Routing, Streifen-Interrupts und den ersten beiden Minispielen (*Polizeiflucht* + *8-Sekunden-Tresor*).
+1. **Headless-Kern für v0.1 in `src/engine/` aufbauen:** `balance.ts`, `grid.ts` (`18 × 14`), `pathfinding.ts`, `police.ts` und `opportunityManager.ts` inkl. headless Multi-Day-Simulation (`npm run sim`).
+2. **Frontend- & Minispiel-Setup für v0.1 ergänzen:** Vite + TypeScript + PixiJS v8 + React/Tailwind (gemäß `AGENTS.md`), strikte Trennung in `/engine`, `/minigames` und `/ui` (`pixelfx` optional ab v0.2/v0.4).
+3. **Erster spielbarer Browser-Prototyp (v0.1):** `18 × 14`-Noir-Karte mit Klick-Routing, Streifen-Interrupts, Razzia-Flucht und den ersten beiden Minispielen (*Polizeiflucht* + *8-Sekunden-Tresor*).

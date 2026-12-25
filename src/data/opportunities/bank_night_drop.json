@@ -1,0 +1,15 @@
+{
+  "id": "bank_night_drop",
+  "title": "Nachttresor-Schleuse",
+  "location": "bank",
+  "minigameId": "safe_crack",
+  "minVersion": "v0.1",
+  "tier": 1,
+  "durationDays": 2,
+  "unlockCost": 300,
+  "outcomes": [
+    { "type": "drop_haul", "cash": 2100, "isMarkedCash": true, "heat": 15, "status": 12 },
+    { "type": "scrap_envelope", "cash": 950, "isMarkedCash": false, "heat": 9, "status": 5 }
+  ],
+  "twist": { "id": "dye_pack_leak", "chance": 0.12 }
+}

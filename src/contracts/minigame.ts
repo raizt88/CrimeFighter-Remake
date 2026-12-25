@@ -15,6 +15,9 @@ export interface MinigameContext {
   perkIds: readonly string[];
   heat: number;
   seed: number;
+  opportunityId?: string;
+  difficulty?: number;
+  activeFlags?: readonly string[];
 }
 
 export type MinigameOutcome = 'success' | 'partial' | 'escaped' | 'busted';
@@ -29,6 +32,7 @@ export interface MinigameResult {
   lootCash: number;
   isMarkedCash: boolean;
   heatDelta: number;
+  statusDelta?: number;
   injuries?: MinigameInjury[];
   triggeredFlags?: string[];
 }
@@ -39,7 +43,7 @@ export interface MinigameModule {
     host: HTMLElement,
     context: MinigameContext,
     onComplete: (result: MinigameResult) => void,
-  ): void;
+  ): void | Promise<void>;
   /** Pflicht-Cleanup: alle Ticker, Listener, Container und Texturen freigeben. */
   destroy(): void;
 }

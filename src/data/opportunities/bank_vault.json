@@ -1,0 +1,15 @@
+{
+  "id": "bank_vault",
+  "title": "Nachtschicht im Bank-Tresor",
+  "location": "bank",
+  "minigameId": "safe_crack",
+  "minVersion": "v0.1",
+  "tier": 2,
+  "durationDays": 3,
+  "unlockCost": 500,
+  "outcomes": [
+    { "type": "vault_clean", "cash": 3400, "isMarkedCash": true, "heat": 22, "status": 20 },
+    { "type": "partial_grab", "cash": 1500, "isMarkedCash": true, "heat": 14, "status": 8 }
+  ],
+  "twist": { "id": "silent_alarm", "chance": 0.15 }
+}
