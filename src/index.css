@@ -1,0 +1,60 @@
+@import "tailwindcss";
+
+@theme {
+  /* Verbindliche 28-Farben-Noir-Palette (synchron zu src/ui/noirPalette.ts) */
+  --color-noir-void: #090a0f;
+  --color-noir-ink: #12151f;
+  --color-noir-indigo: #1b2131;
+  --color-noir-asphalt: #262e42;
+  --color-noir-asphalt-wet: #333d57;
+  --color-noir-alley: #1f2430;
+
+  --color-noir-curb: #3e4659;
+  --color-noir-slate: #525c73;
+  --color-noir-fog: #738099;
+  --color-noir-rain: #9aa7bf;
+  --color-noir-paper: #c7c0ae;
+  --color-noir-ivory: #e8e0cc;
+
+  --color-noir-amber-deep: #6e4414;
+  --color-noir-amber: #b87624;
+  --color-noir-sodium: #e3a83b;
+  --color-noir-brass: #f5d07a;
+  --color-noir-hideout: #4f8f6b;
+
+  --color-noir-crimson-dark: #591a24;
+  --color-noir-crimson: #a82838;
+  --color-noir-siren-red: #e0414f;
+  --color-noir-police-deep: #1c3e6e;
+  --color-noir-siren-blue: #4798e6;
+
+  --color-noir-teal-shadow: #1b4d52;
+  --color-noir-cyan: #45b8b8;
+  --color-noir-plum: #6e335c;
+  --color-noir-money: #70b878;
+  --color-noir-marked: #d98c3f;
+  --color-noir-chalk: #f2efe6;
+
+  --font-dossier: "Courier New", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-sans: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+}
+
+@layer base {
+  html,
+  body,
+  #root {
+    height: 100%;
+    margin: 0;
+    background-color: var(--color-noir-void);
+    color: var(--color-noir-ivory);
+    font-family: var(--font-sans);
+    overflow: hidden;
+  }
+}
+
+.pixel-canvas {
+  display: block;
+  image-rendering: -moz-crisp-edges;
+  image-rendering: crisp-edges;
+  image-rendering: pixelated;
+}
