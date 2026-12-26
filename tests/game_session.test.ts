@@ -162,7 +162,7 @@ describe('headless game session controller', () => {
     expect(finalDay.endReason).toBe('day_limit');
   });
 
-  it('adds +5 heat only once when fake_pass fails into a chase', () => {
+  it('launches police_chase on failed fake_pass and adds +5 heat only once after escape', () => {
     const base = createGameSession(1993);
     const cop: PoliceUnit = {
       id: 'patrol_pass',
@@ -188,17 +188,108 @@ describe('headless game session controller', () => {
     state = advanceSessionMovementStep(state);
     expect(state.phase).toBe('interrupt');
 
-    // Suche deterministisch einen rngState, bei dem fake_pass fehlschlägt (< chance wird verfehlt)
+    // Suche deterministisch einen rngState, bei dem fake_pass fehlschlägt
     let failedPass = state;
     for (let s = 1; s < 50; s += 1) {
       const candidate = resolveSessionCheckpoint({ ...state, rngState: s }, 'fake_pass');
-      if (candidate.lastNotice?.includes('Pass aufgeflogen')) {
+      if (candidate.phase === 'minigame' && candidate.activeMinigame?.minigameId === 'police_chase') {
         failedPass = candidate;
         break;
       }
     }
 
-    expect(failedPass.lastNotice).toContain('Pass aufgeflogen');
+    expect(failedPass.phase).toBe('minigame');
+    expect(failedPass.activeMinigame?.minigameId).toBe('police_chase');
+    expect(failedPass.activeMinigame?.purpose).toBe('checkpoint_escape');
     expect(failedPass.patrol.heat).toBe(60);
+
+    const escaped = applySessionMinigameResult(failedPass, {
+      outcome: 'escaped',
+      lootCash: 0,
+      isMarkedCash: false,
+      heatDelta: 0,
+    });
+    expect(escaped.phase).toBe('planning');
+    expect(escaped.patrol.heat).toBe(60);
+  });
+
+  it('launches raid police_chase at Heat 100 and handles escape (Heat 65) and bust', () => {
+    const base = createGameSession(1993);
+    const cop: PoliceUnit = {
+      id: 'patrol_raid',
+      kind: 'patrol',
+      pos: { x: 3, y: 11 },
+      dir: 'W',
+      cooldownSteps: 0,
+      isRevealed: true,
+    };
+    const highHeat = {
+      ...base,
+      patrol: {
+        ...base.patrol,
+        pos: { x: 2, y: 11 },
+        heat: 96,
+        policeUnits: [cop],
+      },
+    };
+
+    let state = startSessionRoute(highHeat, { x: 4, y: 11 }, false);
+    state = advanceSessionMovementStep(state);
+    expect(state.phase).toBe('interrupt');
+
+    // Bei Heat 96 + flee (+5 -> 100) startet direkt EINE Razzia-Verfolgung (difficulty 3)
+    const raid = resolveSessionCheckpoint(state, 'flee');
+    expect(raid.phase).toBe('minigame');
+    expect(raid.activeMinigame?.minigameId).toBe('police_chase');
+    expect(raid.activeMinigame?.purpose).toBe('raid');
+    expect(raid.activeMinigame?.context.difficulty).toBe(3);
+
+    const escapedRaid = applySessionMinigameResult(raid, {
+      outcome: 'escaped',
+      lootCash: 0,
+      isMarkedCash: false,
+      heatDelta: 0,
+    });
+    expect(escapedRaid.phase).toBe('planning');
+    expect(escapedRaid.patrol.heat).toBe(65);
+    expect(samePos(escapedRaid.patrol.pos, DEFAULT_CITY_GRID.locations.hideout.pos)).toBe(true);
+
+    const bustedRaid = applySessionMinigameResult(raid, {
+      outcome: 'busted',
+      lootCash: 0,
+      isMarkedCash: false,
+      heatDelta: 8,
+    });
+    expect(bustedRaid.phase).toBe('game_over');
+    expect(bustedRaid.endReason).toBe('busted');
+  });
+
+  it('launches police_chase with raidAfterDayLimit on final-day night retreat raid', () => {
+    const base = createGameSession(1993);
+    const finalNight = {
+      ...base,
+      day: base.maxDays,
+      patrol: {
+        ...base.patrol,
+        pos: DEFAULT_CITY_GRID.locations.bank.pos,
+        heat: 97,
+      },
+    };
+
+    const nightRaid = endSessionDay(finalNight);
+    expect(nightRaid.phase).toBe('minigame');
+    expect(nightRaid.activeMinigame?.minigameId).toBe('police_chase');
+    expect(nightRaid.activeMinigame?.purpose).toBe('raid');
+    expect(nightRaid.activeMinigame?.raidAfterDayLimit).toBe(true);
+
+    const survived = applySessionMinigameResult(nightRaid, {
+      outcome: 'escaped',
+      lootCash: 0,
+      isMarkedCash: false,
+      heatDelta: 0,
+    });
+    expect(survived.phase).toBe('game_over');
+    expect(survived.endReason).toBe('day_limit');
+    expect(survived.patrol.heat).toBe(65);
   });
 });

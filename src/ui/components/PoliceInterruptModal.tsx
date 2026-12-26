@@ -21,7 +21,7 @@ const CHOICE_META: Readonly<
   },
   flee: {
     title: 'Flucht',
-    fallbackDesc: 'Ab durch den Hinterhof (+5 Heat; police_chase folgt).',
+    fallbackDesc: 'Ab ins Hinterhof-Labyrinth (+5 Heat bei Flucht).',
   },
 };
 

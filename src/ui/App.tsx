@@ -103,11 +103,23 @@ export function App() {
 
   const activeMinigameOffer = useMemo(() => {
     const active = session.activeMinigame;
-    if (active === null) return undefined;
+    if (active === null || active.opportunityId === undefined) return undefined;
     return snapshot.activeOffers.find(
       (offer) => offer.opportunityId === active.opportunityId,
     );
   }, [session.activeMinigame, snapshot.activeOffers]);
+
+  const minigameTitle =
+    session.activeMinigame?.purpose === 'raid'
+      ? 'Großrazzia! Flucht'
+      : session.activeMinigame?.purpose === 'checkpoint_escape'
+        ? 'Polizeiflucht'
+        : (activeMinigameOffer?.opportunity.title ?? 'Tresorknacken');
+
+  const minigameControlsHint =
+    session.activeMinigame?.minigameId === 'police_chase'
+      ? 'WASD / PFEILE / KLICK: Zur grünen Fluchttür'
+      : 'LEERTASTE / KLICK: Riegel treffen · ESC: Abbruch';
 
   const heatPercent = Math.min(100, Math.max(0, snapshot.heat));
   const apPercent = Math.round((snapshot.apRemaining / snapshot.apMax) * 100);
@@ -206,7 +218,8 @@ export function App() {
           {session.phase === 'minigame' && session.activeMinigame !== null ? (
             <MinigameHost
               minigameId={session.activeMinigame.minigameId}
-              title={activeMinigameOffer?.opportunity.title ?? 'Tresorknacken'}
+              title={minigameTitle}
+              controlsHint={minigameControlsHint}
               context={session.activeMinigame.context}
               onComplete={(result) =>
                 setSession((prev) => applySessionMinigameResult(prev, result))

@@ -11,6 +11,7 @@ import {
 import {
   applyHeatDelta,
   DAILY_AP_BASE,
+  RAID_TRIGGER_HEAT,
   type TransportMode,
 } from './balance.ts';
 import {
@@ -42,7 +43,7 @@ import {
   type PatrolStepState,
   type PoliceInterrupt,
 } from './police.ts';
-import { createRng } from './rng.ts';
+import { createRng, type SeededRng } from './rng.ts';
 
 export const GAME_SESSION_SCHEMA_VERSION = 1;
 export const DEFAULT_MAX_DAYS = 14;
@@ -57,10 +58,14 @@ export type GamePhase =
   | 'game_over';
 
 export type GameEndReason = 'day_limit' | 'busted' | null;
+export type MinigamePurpose = 'opportunity' | 'checkpoint_escape' | 'raid';
 
 export interface ActiveMinigameSession {
   readonly minigameId: string;
-  readonly opportunityId: string;
+  readonly purpose: MinigamePurpose;
+  readonly opportunityId?: string;
+  readonly choice?: CheckpointChoice;
+  readonly raidAfterDayLimit?: boolean;
   readonly targetPos: GridPos;
   readonly context: MinigameContext;
 }
@@ -97,6 +102,47 @@ const DEFAULT_CREW_STATS: Readonly<Record<string, CrewMemberStats>> = {
     brutality: 4,
   },
 };
+
+function buildBaseContext(
+  patrol: PatrolStepState,
+  rng: SeededRng,
+  difficulty: number,
+  opportunityId?: string,
+): MinigameContext {
+  return {
+    memberIds: [DEFAULT_CREW_ID],
+    stats: DEFAULT_CREW_STATS,
+    itemIds: patrol.hasPoliceScanner ? ['police_scanner'] : [],
+    perkIds: [],
+    heat: patrol.heat,
+    seed: rng.nextInt(1, 0x7ffffffe),
+    difficulty,
+    ...(opportunityId !== undefined ? { opportunityId } : {}),
+  };
+}
+
+function buildPoliceChaseSession(
+  patrol: PatrolStepState,
+  rng: SeededRng,
+  purpose: 'checkpoint_escape' | 'raid',
+  targetPos: GridPos,
+  options?: {
+    readonly choice?: CheckpointChoice;
+    readonly raidAfterDayLimit?: boolean;
+  },
+): ActiveMinigameSession {
+  const difficulty = purpose === 'raid' ? 3 : patrol.heat >= 45 ? 2 : 1;
+  return {
+    minigameId: 'police_chase',
+    purpose,
+    targetPos,
+    ...(options?.choice !== undefined ? { choice: options.choice } : {}),
+    ...(options?.raidAfterDayLimit !== undefined
+      ? { raidAfterDayLimit: options.raidAfterDayLimit }
+      : {}),
+    context: buildBaseContext(patrol, rng, difficulty),
+  };
+}
 
 export function resolveLocationById(
   grid: CityGrid,
@@ -377,57 +423,34 @@ export function resolveSessionCheckpoint(
     };
   }
 
-  // Vorläufige Flucht-Auflösung bis police_chase als eigenes Minispiel ergänzt wird.
-  if (res.raidTriggered) {
-    const escapedRaid = rng.next() < 0.7;
-    const afterRaid = resolveRaidOutcome(
-      session.grid,
-      res.state,
-      escapedRaid,
-      rng,
-    );
-    return {
-      ...session,
-      rngState: rng.getState(),
-      patrol: afterRaid,
-      pendingPath: [],
-      activeInterrupt: null,
-      phase: escapedRaid ? 'planning' : 'game_over',
-      endReason: escapedRaid ? null : 'busted',
-      lastNotice: escapedRaid
-        ? 'Razzia! Durch die Hinterhöfe entkommen (police_chase folgt) — Heat 65.'
-        : 'Razzia! Festgenommen — Run beendet.',
-    };
-  }
-
-  // Bei fehlgeschlagenem fake_pass addiert resolveCheckpoint bereits +5 Heat; Flucht addiert +5 nur bei 'flee'.
-  const flightHeatDelta = choice === 'flee' ? 5 : 0;
-  const chaseHeat =
-    flightHeatDelta > 0
-      ? applyHeatDelta(res.state.heat, flightHeatDelta)
+  // Bei fehlgeschlagenem fake_pass hat resolveCheckpoint bereits +5 Heat addiert; Flucht addiert +5 direkt hier.
+  const fleeHeatRes =
+    choice === 'flee'
+      ? applyHeatDelta(res.state.heat, 5)
       : { heat: res.state.heat, raidTriggered: false };
-  const nextPatrol = { ...res.state, heat: chaseHeat.heat };
-  if (chaseHeat.raidTriggered) {
-    const escapedRaid = rng.next() < 0.7;
-    const afterRaid = resolveRaidOutcome(
-      session.grid,
-      nextPatrol,
-      escapedRaid,
-      rng,
-    );
-    return {
-      ...session,
-      rngState: rng.getState(),
-      patrol: afterRaid,
-      pendingPath: [],
-      activeInterrupt: null,
-      phase: escapedRaid ? 'planning' : 'game_over',
-      endReason: escapedRaid ? null : 'busted',
-      lastNotice: escapedRaid
-        ? 'Flucht eskalierte zur Razzia — knapp entkommen (police_chase folgt).'
-        : 'Flucht gescheitert — bei Razzia festgenommen.',
-    };
-  }
+  const escalatesToRaid = res.raidTriggered || fleeHeatRes.raidTriggered;
+  const purpose: 'raid' | 'checkpoint_escape' = escalatesToRaid
+    ? 'raid'
+    : 'checkpoint_escape';
+  const nextPatrol = {
+    ...res.state,
+    heat: escalatesToRaid ? RAID_TRIGGER_HEAT : fleeHeatRes.heat,
+  };
+
+  const chaseSession = buildPoliceChaseSession(
+    nextPatrol,
+    rng,
+    purpose,
+    session.patrol.pos,
+    { choice },
+  );
+
+  const notice =
+    purpose === 'raid'
+      ? 'GROSSRAZZIA! Heat 100 — entkomme zur Fluchttür!'
+      : choice === 'fake_pass'
+        ? 'Pass aufgeflogen (+5 Heat)! Raus durch die Gassen zur Fluchttür!'
+        : 'Flucht gestartet! Erreiche die grüne Fluchttür!';
 
   return {
     ...session,
@@ -435,11 +458,9 @@ export function resolveSessionCheckpoint(
     patrol: nextPatrol,
     pendingPath: [],
     activeInterrupt: null,
-    phase: 'planning',
-    lastNotice:
-      choice === 'fake_pass'
-        ? 'Pass aufgeflogen (+5 Heat)! Flucht durch Hinterhof (police_chase folgt).'
-        : 'Flucht durch Hinterhof (+5 Heat; police_chase folgt).',
+    phase: 'minigame',
+    activeMinigame: chaseSession,
+    lastNotice: notice,
   };
 }
 
@@ -468,17 +489,12 @@ export function startSessionOpportunity(
   }
 
   const rng = createRng(session.rngState);
-  const minigameSeed = rng.nextInt(1, 0x7ffffffe);
-  const context: MinigameContext = {
-    memberIds: [DEFAULT_CREW_ID],
-    stats: DEFAULT_CREW_STATS,
-    itemIds: session.patrol.hasPoliceScanner ? ['police_scanner'] : [],
-    perkIds: [],
-    heat: session.patrol.heat,
-    seed: minigameSeed,
-    opportunityId: offer.opportunityId,
-    difficulty: offer.opportunity.tier ?? 1,
-  };
+  const context = buildBaseContext(
+    session.patrol,
+    rng,
+    offer.opportunity.tier ?? 1,
+    offer.opportunityId,
+  );
 
   return {
     ...session,
@@ -487,6 +503,7 @@ export function startSessionOpportunity(
     pendingPath: [],
     activeMinigame: {
       minigameId: offer.opportunity.minigameId,
+      purpose: 'opportunity',
       opportunityId: offer.opportunityId,
       targetPos: targetLoc.pos,
       context,
@@ -505,10 +522,79 @@ export function applySessionMinigameResult(
 
   const result = minigameResultSchema.parse(rawResult);
   const active = session.activeMinigame;
-  const offer = getActiveOffers(session).find(
-    (entry) => entry.opportunityId === active.opportunityId,
-  );
   const rng = createRng(session.rngState);
+
+  if (active.purpose === 'raid') {
+    const escapedRaid = result.outcome === 'escaped' || result.outcome === 'success';
+    const afterRaid = resolveRaidOutcome(
+      session.grid,
+      session.patrol,
+      escapedRaid,
+      rng,
+    );
+
+    if (!escapedRaid) {
+      return {
+        ...session,
+        rngState: rng.getState(),
+        patrol: afterRaid,
+        activeMinigame: null,
+        phase: 'game_over',
+        endReason: 'busted',
+        lastNotice: 'Razzia! In der Verfolgungsjagd gestellt — Run beendet.',
+      };
+    }
+
+    const finishedLimit = active.raidAfterDayLimit === true;
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: afterRaid,
+      activeMinigame: null,
+      phase: finishedLimit ? 'game_over' : 'planning',
+      endReason: finishedLimit ? 'day_limit' : null,
+      lastNotice: finishedLimit
+        ? 'Razzia überstanden & Tag 14 abgeschlossen — Endbilanz steht.'
+        : 'Razzia entkommen! Zurück im Unterschlupf (Heat 65).',
+    };
+  }
+
+  if (active.purpose === 'checkpoint_escape') {
+    if (result.outcome !== 'escaped' && result.outcome !== 'success') {
+      const heatRes = applyHeatDelta(session.patrol.heat, result.heatDelta);
+      return {
+        ...session,
+        rngState: rng.getState(),
+        patrol: { ...session.patrol, heat: heatRes.heat },
+        activeMinigame: null,
+        phase: 'game_over',
+        endReason: 'busted',
+        lastNotice: 'In der Polizeiflucht gestellt — Festgenommen!',
+      };
+    }
+
+    // +5 Heat wurde bereits in resolveSessionCheckpoint angewendet (bei flee oder failed fake_pass).
+    const heatRes = applyHeatDelta(session.patrol.heat, result.heatDelta);
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: { ...session.patrol, heat: heatRes.heat },
+      activeMinigame: null,
+      phase: 'planning',
+      lastNotice:
+        active.choice === 'flee'
+          ? 'Entkommen! (+5 Heat). Streifen haben dich verloren.'
+          : 'Trotz aufgeflogenem Pass entkommen! Streifen haben dich verloren.',
+    };
+  }
+
+  // Opportunity-Minispiel (z. B. safe_crack)
+  const offer =
+    active.opportunityId !== undefined
+      ? getActiveOffers(session).find(
+          (entry) => entry.opportunityId === active.opportunityId,
+        )
+      : undefined;
 
   let nextPatrol = session.patrol;
   let nextMarkedCash = session.markedCash;
@@ -598,12 +684,11 @@ export function applySessionMinigameResult(
   }
 
   if (raidTriggered) {
-    const escapedRaid = rng.next() < 0.75;
-    nextPatrol = resolveRaidOutcome(
-      session.grid,
+    const chaseSession = buildPoliceChaseSession(
       nextPatrol,
-      escapedRaid,
       rng,
+      'raid',
+      active.targetPos,
     );
     return {
       ...session,
@@ -613,12 +698,9 @@ export function applySessionMinigameResult(
       status: nextStatus,
       board: nextBoard,
       committedCrimeToday,
-      activeMinigame: null,
-      phase: escapedRaid ? 'planning' : 'game_over',
-      endReason: escapedRaid ? null : 'busted',
-      lastNotice: escapedRaid
-        ? `${notice} — Razzia! Knapp entkommen (Heat 65).`
-        : `${notice} — Razzia! Festgenommen.`,
+      activeMinigame: chaseSession,
+      phase: 'minigame',
+      lastNotice: `${notice} — GROSSRAZZIA! Entkomme zur Fluchttür!`,
     };
   }
 
@@ -651,49 +733,34 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
   );
 
   if (transition.raidTriggered) {
-    const escapedRaid = rng.next() < 0.75;
-    const afterRaid = resolveRaidOutcome(
-      session.grid,
-      transition.state,
-      escapedRaid,
-      rng,
-    );
-    const nextBoard = advanceOpportunityDay(
-      session.board,
-      OPPORTUNITY_CATALOG,
-      transition.nextDay,
-      rng,
-    );
-
-    if (!escapedRaid) {
-      return {
-        ...session,
-        rngState: rng.getState(),
-        day: Math.min(transition.nextDay, session.maxDays),
-        patrol: afterRaid,
-        board: nextBoard,
-        pendingPath: [],
-        committedCrimeToday: false,
-        phase: 'game_over',
-        endReason: 'busted',
-        lastNotice: 'Nächtliche Razzia — im Unterschlupf hochgenommen!',
-      };
-    }
-
     const reachedLimit = transition.nextDay > session.maxDays;
+    const nextBoard = reachedLimit
+      ? session.board
+      : advanceOpportunityDay(
+          session.board,
+          OPPORTUNITY_CATALOG,
+          transition.nextDay,
+          rng,
+        );
+    const chaseSession = buildPoliceChaseSession(
+      transition.state,
+      rng,
+      'raid',
+      transition.state.pos,
+      { raidAfterDayLimit: reachedLimit },
+    );
+
     return {
       ...session,
       rngState: rng.getState(),
       day: reachedLimit ? session.maxDays : transition.nextDay,
-      patrol: afterRaid,
+      patrol: transition.state,
       board: nextBoard,
       pendingPath: [],
       committedCrimeToday: false,
-      phase: reachedLimit ? 'game_over' : 'planning',
-      endReason: reachedLimit ? 'day_limit' : null,
-      lastNotice: reachedLimit
-        ? 'Tag 14 abgeschlossen — Run beendet!'
-        : 'Nacht-Razzia überstanden (Heat 65). Neuer Tag beginnt.',
+      phase: 'minigame',
+      activeMinigame: chaseSession,
+      lastNotice: 'Nächtliche GROSSRAZZIA! Rette dich durch die Hinterhöfe!',
     };
   }
 

@@ -8,6 +8,7 @@ import { enqueuePixiLifecycle } from '../pixiLifecycle.ts';
 interface MinigameHostProps {
   readonly minigameId: string;
   readonly title: string;
+  readonly controlsHint: string;
   readonly context: MinigameContext;
   readonly onComplete: (result: MinigameResult) => void;
   readonly onScaleChange: (scale: number) => void;
@@ -16,6 +17,7 @@ interface MinigameHostProps {
 export function MinigameHost({
   minigameId,
   title,
+  controlsHint,
   context,
   onComplete,
   onScaleChange,
@@ -99,9 +101,7 @@ export function MinigameHost({
         <span className="font-bold tracking-wider text-noir-brass uppercase">
           Einsatz: {title}
         </span>
-        <span className="text-noir-paper">
-          LEERTASTE / KLICK: Riegel treffen · ESC: Abbruch
-        </span>
+        <span className="text-noir-paper">{controlsHint}</span>
       </div>
 
       {loadError !== null ? (
