@@ -35,6 +35,13 @@ import {
   type BoardMode,
   type OpportunityBoardState,
 } from './opportunityManager.ts';
+import {
+  advanceNewspaper,
+  createInitialNewspaper,
+  EMPTY_DAILY_REPORT,
+  type DailyReportLog,
+  type NewspaperEdition,
+} from './newspaper.ts';
 import { computeRoutePreview, type RoutePreview } from './pathfinding.ts';
 import {
   endDay,
@@ -49,7 +56,7 @@ import {
 } from './police.ts';
 import { createRng, type SeededRng } from './rng.ts';
 
-export const GAME_SESSION_SCHEMA_VERSION = 1;
+export const GAME_SESSION_SCHEMA_VERSION = 2;
 export const DEFAULT_MAX_DAYS = 14;
 export const DEFAULT_STARTING_CASH = 600;
 export const DEFAULT_FAKE_PASS_DURABILITY = FAKE_PASS_MAX_DURABILITY;
@@ -88,6 +95,8 @@ export interface GameSessionState {
   readonly markedCash: number;
   readonly status: number;
   readonly board: OpportunityBoardState;
+  readonly newspaper: NewspaperEdition;
+  readonly dailyReport: DailyReportLog;
   readonly committedCrimeToday: boolean;
   readonly pendingPath: readonly GridPos[];
   readonly activeInterrupt: PoliceInterrupt | null;
@@ -175,9 +184,10 @@ export function createGameSession(
     rng,
   );
 
+  const newspaper = createInitialNewspaper(rng);
   const patrol: PatrolStepState = {
     pos: hideoutPos,
-    apRemaining: DAILY_AP_BASE,
+    apRemaining: DAILY_AP_BASE + newspaper.todayEvent.bonusAp,
     carStepBuffer: 0,
     heat: 0,
     transport: options?.transport ?? 'on_foot',
@@ -202,6 +212,8 @@ export function createGameSession(
     markedCash: 0,
     status: 0,
     board,
+    newspaper,
+    dailyReport: EMPTY_DAILY_REPORT,
     committedCrimeToday: false,
     pendingPath: [],
     activeInterrupt: null,
@@ -304,11 +316,15 @@ function finalizePurchaseWithOptionalRaid(
     'raid',
     nextPatrol.pos,
   );
+  const nextDailyReport: DailyReportLog = raidTriggered
+    ? { ...session.dailyReport, raidTriggered: true }
+    : session.dailyReport;
   return {
     ...session,
     rngState: rng.getState(),
     patrol: nextPatrol,
     markedCash: nextMarkedCash,
+    dailyReport: nextDailyReport,
     pendingPath: [],
     phase: 'minigame',
     activeMinigame: chaseSession,
@@ -785,9 +801,14 @@ export function applySessionMinigameResult(
   let nextMarkedCash = session.markedCash;
   let nextStatus = session.status;
   let nextBoard = session.board;
+  let nextDailyReport = session.dailyReport;
   let committedCrimeToday = session.committedCrimeToday;
   let raidTriggered: boolean;
   let notice: string;
+  const eventBankHeat =
+    offer?.opportunity.location === 'bank'
+      ? session.newspaper.todayEvent.bankHeatDelta
+      : 0;
 
   if (result.outcome === 'escaped') {
     const heatRes = applyHeatDelta(nextPatrol.heat, result.heatDelta);
@@ -796,13 +817,20 @@ export function applySessionMinigameResult(
     notice = `Einsatz abgebrochen (Heat ${result.heatDelta >= 0 ? `+${result.heatDelta}` : result.heatDelta}).`;
   } else if (result.outcome === 'busted') {
     committedCrimeToday = true;
-    const heatRes = applyHeatDelta(nextPatrol.heat, result.heatDelta);
+    const totalBustedHeat = result.heatDelta + eventBankHeat;
+    const heatRes = applyHeatDelta(nextPatrol.heat, totalBustedHeat);
     nextPatrol = triggerCrimeAlert(
       { ...nextPatrol, heat: heatRes.heat },
       active.targetPos,
     );
     raidTriggered = heatRes.raidTriggered;
-    notice = `Alarm ausgelöst! Keine Beute (Heat +${result.heatDelta}). Streifen rücken an!`;
+    nextDailyReport = {
+      ...nextDailyReport,
+      coupTitle: offer?.opportunity.title ?? nextDailyReport.coupTitle,
+      coupBusted: true,
+      raidTriggered: nextDailyReport.raidTriggered || raidTriggered,
+    };
+    notice = `Alarm ausgelöst! Keine Beute (Heat +${totalBustedHeat}). Streifen rücken an!`;
   } else if (offer !== undefined) {
     committedCrimeToday = true;
     const opp = offer.opportunity;
@@ -816,7 +844,7 @@ export function applySessionMinigameResult(
     }
 
     const resolved = resolveOpportunityOutcome(opp, chosenOutcome.type, rng);
-    const totalHeatDelta = resolved.heatDelta + result.heatDelta;
+    const totalHeatDelta = resolved.heatDelta + result.heatDelta + eventBankHeat;
     const heatRes = applyHeatDelta(nextPatrol.heat, totalHeatDelta);
 
     if (resolved.isMarkedCash) {
@@ -840,6 +868,13 @@ export function applySessionMinigameResult(
       rng,
     );
     raidTriggered = heatRes.raidTriggered;
+    nextDailyReport = {
+      ...nextDailyReport,
+      coupTitle: opp.title,
+      coupBusted: false,
+      raidTriggered: nextDailyReport.raidTriggered || raidTriggered,
+      twistFlag: resolved.triggeredFlags[0] ?? nextDailyReport.twistFlag,
+    };
 
     const twistLabel =
       resolved.triggeredFlags.length > 0
@@ -882,6 +917,7 @@ export function applySessionMinigameResult(
       markedCash: nextMarkedCash,
       status: nextStatus,
       board: nextBoard,
+      dailyReport: { ...nextDailyReport, raidTriggered: true },
       committedCrimeToday,
       activeMinigame: chaseSession,
       phase: 'minigame',
@@ -896,6 +932,7 @@ export function applySessionMinigameResult(
     markedCash: nextMarkedCash,
     status: nextStatus,
     board: nextBoard,
+    dailyReport: nextDailyReport,
     committedCrimeToday,
     activeMinigame: null,
     phase: 'planning',
@@ -927,6 +964,18 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
           transition.nextDay,
           rng,
         );
+    const nextNewspaper = reachedLimit
+      ? session.newspaper
+      : advanceNewspaper(
+          session.newspaper,
+          transition.nextDay,
+          {
+            ...session.dailyReport,
+            raidTriggered: true,
+            retreatedToHideout: transition.retreatedToHideout,
+          },
+          rng,
+        );
     const chaseSession = buildPoliceChaseSession(
       transition.state,
       rng,
@@ -941,6 +990,8 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
       day: reachedLimit ? session.maxDays : transition.nextDay,
       patrol: transition.state,
       board: nextBoard,
+      newspaper: nextNewspaper,
+      dailyReport: EMPTY_DAILY_REPORT,
       pendingPath: [],
       committedCrimeToday: false,
       phase: 'minigame',
@@ -955,6 +1006,7 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
       rngState: rng.getState(),
       day: session.maxDays,
       patrol: transition.state,
+      dailyReport: EMPTY_DAILY_REPORT,
       pendingPath: [],
       committedCrimeToday: false,
       phase: 'game_over',
@@ -963,21 +1015,44 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
     };
   }
 
+  const extraDecay = session.newspaper.todayEvent.extraNightlyHeatDecay;
+  const adjustedHeat =
+    extraDecay > 0
+      ? applyHeatDelta(transition.state.heat, -extraDecay).heat
+      : transition.state.heat;
+
+  const nextNewspaper = advanceNewspaper(
+    session.newspaper,
+    transition.nextDay,
+    {
+      ...session.dailyReport,
+      retreatedToHideout: transition.retreatedToHideout,
+    },
+    rng,
+  );
+  const nextPatrol: PatrolStepState = {
+    ...transition.state,
+    heat: adjustedHeat,
+    apRemaining: DAILY_AP_BASE + nextNewspaper.todayEvent.bonusAp,
+  };
+
   const nextBoard = advanceOpportunityDay(
     session.board,
     OPPORTUNITY_CATALOG,
     transition.nextDay,
     rng,
   );
-  const heatDelta = transition.state.heat - session.patrol.heat;
+  const heatDelta = nextPatrol.heat - session.patrol.heat;
   const heatText = heatDelta <= 0 ? `${heatDelta}` : `+${heatDelta}`;
 
   return {
     ...session,
     rngState: rng.getState(),
     day: transition.nextDay,
-    patrol: transition.state,
+    patrol: nextPatrol,
     board: nextBoard,
+    newspaper: nextNewspaper,
+    dailyReport: EMPTY_DAILY_REPORT,
     pendingPath: [],
     committedCrimeToday: false,
     phase: 'planning',

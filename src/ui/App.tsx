@@ -22,6 +22,7 @@ import {
 } from '../engine/gameSession.ts';
 import { resolveLocationById, samePos, type GridPos } from '../engine/grid.ts';
 import { MinigameHost } from './components/MinigameHost.tsx';
+import { NewspaperModal } from './components/NewspaperModal.tsx';
 import { NoirCanvas } from './components/NoirCanvas.tsx';
 import { PoliceInterruptModal } from './components/PoliceInterruptModal.tsx';
 import {
@@ -57,6 +58,7 @@ export function App() {
   const [hoveredOfferLocationPos, setHoveredOfferLocationPos] = useState<GridPos | null>(null);
   const [avoidVisibleDanger, setAvoidVisibleDanger] = useState(true);
   const [canvasScale, setCanvasScale] = useState(2);
+  const [dismissedNewspaperKey, setDismissedNewspaperKey] = useState<string | null>(null);
 
   const snapshot = useMemo(() => snapshotFromSession(session), [session]);
   const offersHere = useMemo(
@@ -140,7 +142,10 @@ export function App() {
       : 'LEERTASTE / KLICK: Riegel treffen · ESC: Abbruch';
 
   const heatPercent = Math.min(100, Math.max(0, snapshot.heat));
-  const apPercent = Math.round((snapshot.apRemaining / snapshot.apMax) * 100);
+  const apPercent = Math.min(100, Math.round((snapshot.apRemaining / snapshot.apMax) * 100));
+  const currentNewspaperKey = `${snapshot.seed}-${snapshot.day}`;
+  const showNewspaper =
+    session.phase === 'planning' && dismissedNewspaperKey !== currentNewspaperKey;
 
   return (
     <div className="flex h-screen w-screen flex-col bg-noir-void text-noir-ivory">
@@ -155,7 +160,7 @@ export function App() {
               Crime Fighter Remake
             </h1>
             <p className="font-dossier text-[11px] text-noir-fog">
-              Vertical Slice v0.1 · Seed {snapshot.seed}
+              Vertical Slice v0.2 · Seed {snapshot.seed}
             </p>
           </div>
         </div>
@@ -223,6 +228,14 @@ export function App() {
             <span className="text-[10px] text-noir-fog uppercase">Status</span>
             <span className="font-bold text-noir-sodium">{snapshot.status}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={() => setDismissedNewspaperKey(null)}
+            className="border border-noir-brass bg-noir-void px-2 py-1 text-[10px] font-bold tracking-wider text-noir-brass uppercase hover:bg-noir-indigo"
+          >
+            Zeitung
+          </button>
 
           <div className="border border-noir-slate bg-noir-void px-2 py-1 text-[10px] text-noir-rain">
             {CANVAS_WIDTH}×{CANVAS_HEIGHT} · {canvasScale}×
@@ -300,6 +313,10 @@ export function App() {
             <h2 className="mb-1.5 font-dossier text-[11px] font-bold tracking-wider text-noir-brass uppercase">
               Aktionen & Route
             </h2>
+            <div className="mb-2 border border-noir-sodium/70 bg-noir-void px-2 py-1 font-dossier text-[10px] text-noir-sodium">
+              Blatt: {snapshot.newspaper.todayEvent.effectLabel}
+            </div>
+
             {session.lastNotice !== null && (
               <p className="mb-2 border border-noir-slate bg-noir-void p-1.5 font-dossier text-[11px] leading-snug text-noir-ivory">
                 {session.lastNotice}
@@ -563,6 +580,13 @@ export function App() {
           )}
         </aside>
       </main>
+
+      {showNewspaper && (
+        <NewspaperModal
+          edition={snapshot.newspaper}
+          onClose={() => setDismissedNewspaperKey(currentNewspaperKey)}
+        />
+      )}
 
       {session.phase === 'interrupt' && session.activeInterrupt !== null && (
         <PoliceInterruptModal

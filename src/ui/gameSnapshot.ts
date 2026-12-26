@@ -12,6 +12,7 @@ import {
   type GameSessionState,
 } from '../engine/gameSession.ts';
 import type { CityGrid, CityLocation, GridPos } from '../engine/grid.ts';
+import type { NewspaperEdition } from '../engine/newspaper.ts';
 import type { ActiveOffer, BoardMode } from '../engine/opportunityManager.ts';
 import type { CrimeAlertState, PoliceUnit } from '../engine/police.ts';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from './noirPalette.ts';
@@ -38,6 +39,7 @@ export interface HudSnapshot {
   readonly fakePassDurability: number;
   readonly transport: TransportMode;
   readonly boardMode: BoardMode;
+  readonly newspaper: NewspaperEdition;
   readonly playerPos: GridPos;
   readonly grid: CityGrid;
   readonly policeUnits: readonly PoliceUnit[];
@@ -51,7 +53,7 @@ export function snapshotFromSession(session: GameSessionState): HudSnapshot {
     day: session.day,
     maxDays: session.maxDays,
     apRemaining: session.patrol.apRemaining,
-    apMax: DAILY_AP_BASE,
+    apMax: DAILY_AP_BASE + session.newspaper.todayEvent.bonusAp,
     cash: session.patrol.cash,
     markedCash: session.markedCash,
     status: session.status,
@@ -60,6 +62,7 @@ export function snapshotFromSession(session: GameSessionState): HudSnapshot {
     fakePassDurability: session.patrol.fakePassDurability,
     transport: session.patrol.transport,
     boardMode: session.board.mode,
+    newspaper: session.newspaper,
     playerPos: session.patrol.pos,
     grid: session.grid,
     policeUnits: session.patrol.policeUnits,
