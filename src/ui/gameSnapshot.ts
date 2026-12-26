@@ -40,6 +40,10 @@ export interface HudSnapshot {
   readonly transport: TransportMode;
   readonly boardMode: BoardMode;
   readonly newspaper: NewspaperEdition;
+  readonly hasPoliceScanner: boolean;
+  readonly ownedItemIds: readonly string[];
+  readonly bioSteaks: number;
+  readonly vipDog: GameSessionState['vipDog'];
   readonly playerPos: GridPos;
   readonly grid: CityGrid;
   readonly policeUnits: readonly PoliceUnit[];
@@ -63,6 +67,10 @@ export function snapshotFromSession(session: GameSessionState): HudSnapshot {
     transport: session.patrol.transport,
     boardMode: session.board.mode,
     newspaper: session.newspaper,
+    hasPoliceScanner: session.patrol.hasPoliceScanner,
+    ownedItemIds: session.ownedItemIds,
+    bioSteaks: session.bioSteaks,
+    vipDog: session.vipDog,
     playerPos: session.patrol.pos,
     grid: session.grid,
     policeUnits: session.patrol.policeUnits,

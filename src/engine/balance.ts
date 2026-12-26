@@ -21,6 +21,11 @@ export const RAID_BUSTED_HEAT = 45;
 export const INSPECTION_COOLDOWN_STEPS = 3;
 export const POST_COUP_ALERT_TICKS = 12;
 
+export const VIP_DOG_BARKING_HEAT = 8;
+export const BIO_STEAK_COST = 120;
+export const POLICE_SCANNER_COST = 550;
+export const TREAT_POUCH_COST = 260;
+
 export const DUDS_DAVE_LAUNDER_CUT = 0.25;
 export const DUDS_DAVE_FAKE_PASS_BASE_COST = 450;
 export const MARKED_CASH_HEAT_BASE = 6;

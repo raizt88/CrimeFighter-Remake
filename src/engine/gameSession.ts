@@ -16,6 +16,7 @@ import {
   FAKE_PASS_MAX_DURABILITY,
   getFakePassPurchaseCost,
   RAID_TRIGGER_HEAT,
+  VIP_DOG_BARKING_HEAT,
   type TransportMode,
 } from './balance.ts';
 import {
@@ -83,6 +84,13 @@ export interface ActiveMinigameSession {
   readonly context: MinigameContext;
 }
 
+export interface VipDogState {
+  readonly isPoliceChiefDog: boolean;
+  readonly fedToday: boolean;
+  readonly bonusCash: number;
+  readonly eventHeatDelta: number;
+}
+
 export interface GameSessionState {
   readonly schemaVersion: number;
   readonly seed: number;
@@ -94,6 +102,9 @@ export interface GameSessionState {
   readonly patrol: PatrolStepState;
   readonly markedCash: number;
   readonly status: number;
+  readonly ownedItemIds: readonly string[];
+  readonly bioSteaks: number;
+  readonly vipDog: VipDogState | null;
   readonly board: OpportunityBoardState;
   readonly newspaper: NewspaperEdition;
   readonly dailyReport: DailyReportLog;
@@ -122,12 +133,16 @@ function buildBaseContext(
   patrol: PatrolStepState,
   rng: SeededRng,
   difficulty: number,
+  ownedItemIds: readonly string[] = [],
   opportunityId?: string,
 ): MinigameContext {
+  const itemIds = patrol.hasPoliceScanner
+    ? [...new Set(['police_scanner', ...ownedItemIds])]
+    : [...ownedItemIds];
   return {
     memberIds: [DEFAULT_CREW_ID],
     stats: DEFAULT_CREW_STATS,
-    itemIds: patrol.hasPoliceScanner ? ['police_scanner'] : [],
+    itemIds,
     perkIds: [],
     heat: patrol.heat,
     seed: rng.nextInt(1, 0x7ffffffe),
@@ -178,7 +193,7 @@ export function createGameSession(
     OPPORTUNITY_CATALOG,
     {
       mode: options?.mode ?? 'dynamic',
-      activeVersion: 'v0.1',
+      activeVersion: 'v0.2',
       startDay: 1,
     },
     rng,
@@ -211,6 +226,9 @@ export function createGameSession(
     patrol,
     markedCash: 0,
     status: 0,
+    ownedItemIds: [],
+    bioSteaks: 0,
+    vipDog: null,
     board,
     newspaper,
     dailyReport: EMPTY_DAILY_REPORT,
@@ -416,6 +434,132 @@ export function buyFakePassAtDudsDave(
     payment.raidTriggered,
     `Neuer falscher Pass (${FAKE_PASS_MAX_DURABILITY}×) für ${cost.toLocaleString('de-DE')} €${suffix}.`,
   );
+}
+
+export function resolveVipDogRansom(
+  session: GameSessionState,
+): GameSessionState {
+  if (session.phase !== 'planning' || session.vipDog === null) return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.hideout.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Lösegeld-Übergabe nur aus dem Unterschlupf heraus.',
+    };
+  }
+
+  const opp = OPPORTUNITY_CATALOG.find((entry) => entry.id === 'vip_dog');
+  const outcome = opp?.outcomes.find((o) => o.type === 'ransom');
+  if (outcome === undefined) {
+    throw new Error('Missing vip_dog ransom outcome in catalog.');
+  }
+
+  const multiplier = session.vipDog.isPoliceChiefDog ? 2 : 1;
+  const twistHeat = session.vipDog.isPoliceChiefDog ? 20 : 0;
+  const lootCash = outcome.cash * multiplier + session.vipDog.bonusCash;
+  const totalHeatDelta =
+    (outcome.heat ?? 0) + twistHeat + session.vipDog.eventHeatDelta;
+  const heatRes = applyHeatDelta(session.patrol.heat, totalHeatDelta);
+  const nextPatrol = triggerCrimeAlert(
+    { ...session.patrol, heat: heatRes.heat },
+    session.grid.locations.hideout.pos,
+  );
+  const twistLabel = session.vipDog.isPoliceChiefDog
+    ? ' · Twist: Polizeichef-Pudel (2× Lösegeld!)'
+    : '';
+  const notice = `Lösegeld kassiert: +${lootCash.toLocaleString('de-DE')} € markiert · Heat +${totalHeatDelta}${twistLabel}`;
+
+  return finalizePurchaseWithOptionalRaid(
+    {
+      ...session,
+      vipDog: null,
+      committedCrimeToday: true,
+      dailyReport: {
+        ...session.dailyReport,
+        twistFlag: session.vipDog.isPoliceChiefDog
+          ? 'police_chief_dog'
+          : session.dailyReport.twistFlag,
+      },
+    },
+    nextPatrol,
+    session.markedCash + lootCash,
+    heatRes.raidTriggered,
+    notice,
+  );
+}
+
+export function fenceVipDogAtPub(
+  session: GameSessionState,
+): GameSessionState {
+  if (session.phase !== 'planning' || session.vipDog === null) return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.pub.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Hehler-Übergabe des Pudels nur im Pub möglich.',
+    };
+  }
+
+  const opp = OPPORTUNITY_CATALOG.find((entry) => entry.id === 'vip_dog');
+  const outcome = opp?.outcomes.find((o) => o.type === 'pub_fence');
+  if (outcome === undefined) {
+    throw new Error('Missing vip_dog pub_fence outcome in catalog.');
+  }
+
+  const multiplier = session.vipDog.isPoliceChiefDog ? 2 : 1;
+  const twistHeat = session.vipDog.isPoliceChiefDog ? 10 : 0;
+  const lootCash = outcome.cash * multiplier + Math.round(session.vipDog.bonusCash * 0.5);
+  const totalHeatDelta = (outcome.heat ?? 0) + twistHeat;
+  const heatRes = applyHeatDelta(session.patrol.heat, totalHeatDelta);
+  const nextPatrol: PatrolStepState = {
+    ...session.patrol,
+    cash: session.patrol.cash + lootCash,
+    heat: heatRes.heat,
+  };
+  const statusGain = outcome.status ?? 0;
+  const twistLabel = session.vipDog.isPoliceChiefDog
+    ? ` · Twist: Polizeichef-Pudel (+${twistHeat} Heat)`
+    : '';
+  const notice = `VIP-Pudel im Pub verhöckert: +${lootCash.toLocaleString('de-DE')} € sauber · Status +${statusGain}${twistLabel}`;
+
+  return finalizePurchaseWithOptionalRaid(
+    {
+      ...session,
+      vipDog: null,
+      status: session.status + statusGain,
+      committedCrimeToday: true,
+      dailyReport: {
+        ...session.dailyReport,
+        twistFlag: session.vipDog.isPoliceChiefDog
+          ? 'police_chief_dog'
+          : session.dailyReport.twistFlag,
+      },
+    },
+    nextPatrol,
+    session.markedCash,
+    heatRes.raidTriggered,
+    notice,
+  );
+}
+
+export function feedVipDog(session: GameSessionState): GameSessionState {
+  if (session.phase !== 'planning' || session.vipDog === null) return session;
+  if (session.vipDog.fedToday) {
+    return {
+      ...session,
+      lastNotice: 'Der VIP-Pudel ist heute schon satt und ruhig.',
+    };
+  }
+  if (session.bioSteaks <= 0) {
+    return {
+      ...session,
+      lastNotice: 'Kein Bio-Steak dabei — hol eins bei Eisen-Karl.',
+    };
+  }
+  return {
+    ...session,
+    bioSteaks: session.bioSteaks - 1,
+    vipDog: { ...session.vipDog, fedToday: true },
+    lastNotice: 'Bio-Steak verfüttert — der Pudel schweigt bis morgen.',
+  };
 }
 
 export function getActiveOffers(
@@ -694,6 +838,7 @@ export function startSessionOpportunity(
     session.patrol,
     rng,
     offer.opportunity.tier ?? 1,
+    session.ownedItemIds,
     offer.opportunityId,
   );
 
@@ -831,6 +976,80 @@ export function applySessionMinigameResult(
       raidTriggered: nextDailyReport.raidTriggered || raidTriggered,
     };
     notice = `Alarm ausgelöst! Keine Beute (Heat +${totalBustedHeat}). Streifen rücken an!`;
+  } else if (offer !== undefined && offer.opportunity.id === 'vip_dog') {
+    committedCrimeToday = true;
+    const opp = offer.opportunity;
+    const isPoliceChiefDog =
+      opp.twist !== undefined && rng.next() < opp.twist.chance;
+    const captureHeat = session.newspaper.todayEvent.dogParkHeatDelta;
+    const heatRes = applyHeatDelta(nextPatrol.heat, captureHeat);
+    nextPatrol = triggerCrimeAlert(
+      { ...nextPatrol, heat: heatRes.heat },
+      active.targetPos,
+    );
+    nextBoard = markOpportunityCompleted(
+      nextBoard,
+      OPPORTUNITY_CATALOG,
+      offer.opportunityId,
+      rng,
+    );
+    raidTriggered = heatRes.raidTriggered;
+    nextDailyReport = {
+      ...nextDailyReport,
+      coupTitle: opp.title,
+      coupBusted: false,
+      raidTriggered: nextDailyReport.raidTriggered || raidTriggered,
+      twistFlag: isPoliceChiefDog ? 'police_chief_dog' : nextDailyReport.twistFlag,
+    };
+
+    const nextVipDog: VipDogState = {
+      isPoliceChiefDog,
+      fedToday: false,
+      bonusCash: session.newspaper.todayEvent.dogParkBonusCash,
+      eventHeatDelta: 0,
+    };
+    const twistNote = isPoliceChiefDog
+      ? ' ACHTUNG: Halsband vom Polizeichef!'
+      : '';
+    notice = `VIP-Pudel geschnappt! Im Unterschlupf Lösegeld fordern oder im Pub verhökern (ohne Bio-Steak +${VIP_DOG_BARKING_HEAT} Heat/Nacht).${twistNote}`;
+
+    if (raidTriggered) {
+      const chaseSession = buildPoliceChaseSession(
+        nextPatrol,
+        rng,
+        'raid',
+        active.targetPos,
+      );
+      return {
+        ...session,
+        rngState: rng.getState(),
+        patrol: nextPatrol,
+        markedCash: nextMarkedCash,
+        status: nextStatus,
+        board: nextBoard,
+        vipDog: nextVipDog,
+        dailyReport: { ...nextDailyReport, raidTriggered: true },
+        committedCrimeToday,
+        activeMinigame: chaseSession,
+        phase: 'minigame',
+        lastNotice: `${notice} — GROSSRAZZIA! Entkomme zur Fluchttür!`,
+      };
+    }
+
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: nextPatrol,
+      markedCash: nextMarkedCash,
+      status: nextStatus,
+      board: nextBoard,
+      vipDog: nextVipDog,
+      dailyReport: nextDailyReport,
+      committedCrimeToday,
+      activeMinigame: null,
+      phase: 'planning',
+      lastNotice: notice,
+    };
   } else if (offer !== undefined) {
     committedCrimeToday = true;
     const opp = offer.opportunity;
@@ -1015,17 +1234,72 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
     };
   }
 
+  const barkingPenalty = session.vipDog !== null && !session.vipDog.fedToday;
+  const barkingHeat = barkingPenalty ? VIP_DOG_BARKING_HEAT : 0;
+  const nextVipDog: VipDogState | null =
+    session.vipDog !== null ? { ...session.vipDog, fedToday: false } : null;
+
   const extraDecay = session.newspaper.todayEvent.extraNightlyHeatDecay;
+  const afterBarking = applyHeatDelta(transition.state.heat, barkingHeat);
+  if (afterBarking.raidTriggered) {
+    const reachedLimit = transition.nextDay > session.maxDays;
+    const nextBoard = reachedLimit
+      ? session.board
+      : advanceOpportunityDay(
+          session.board,
+          OPPORTUNITY_CATALOG,
+          transition.nextDay,
+          rng,
+        );
+    const nextNewspaper = reachedLimit
+      ? session.newspaper
+      : advanceNewspaper(
+          session.newspaper,
+          transition.nextDay,
+          {
+            ...session.dailyReport,
+            raidTriggered: true,
+            barkingPenaltyApplied: true,
+            retreatedToHideout: transition.retreatedToHideout,
+          },
+          rng,
+        );
+    const chaseSession = buildPoliceChaseSession(
+      { ...transition.state, heat: RAID_TRIGGER_HEAT },
+      rng,
+      'raid',
+      transition.state.pos,
+      { raidAfterDayLimit: reachedLimit },
+    );
+
+    return {
+      ...session,
+      rngState: rng.getState(),
+      day: reachedLimit ? session.maxDays : transition.nextDay,
+      patrol: { ...transition.state, heat: RAID_TRIGGER_HEAT },
+      vipDog: nextVipDog,
+      board: nextBoard,
+      newspaper: nextNewspaper,
+      dailyReport: EMPTY_DAILY_REPORT,
+      pendingPath: [],
+      committedCrimeToday: false,
+      phase: 'minigame',
+      activeMinigame: chaseSession,
+      lastNotice: 'Pudel-Gebell verrät den Unterschlupf — GROSSRAZZIA!',
+    };
+  }
+
   const adjustedHeat =
     extraDecay > 0
-      ? applyHeatDelta(transition.state.heat, -extraDecay).heat
-      : transition.state.heat;
+      ? applyHeatDelta(afterBarking.heat, -extraDecay).heat
+      : afterBarking.heat;
 
   const nextNewspaper = advanceNewspaper(
     session.newspaper,
     transition.nextDay,
     {
       ...session.dailyReport,
+      barkingPenaltyApplied: barkingPenalty,
       retreatedToHideout: transition.retreatedToHideout,
     },
     rng,
@@ -1044,12 +1318,16 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
   );
   const heatDelta = nextPatrol.heat - session.patrol.heat;
   const heatText = heatDelta <= 0 ? `${heatDelta}` : `+${heatDelta}`;
+  const barkNote = barkingPenalty
+    ? ` · Pudel bellte (+${VIP_DOG_BARKING_HEAT} Heat)`
+    : '';
 
   return {
     ...session,
     rngState: rng.getState(),
     day: transition.nextDay,
     patrol: nextPatrol,
+    vipDog: nextVipDog,
     board: nextBoard,
     newspaper: nextNewspaper,
     dailyReport: EMPTY_DAILY_REPORT,
@@ -1057,7 +1335,7 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
     committedCrimeToday: false,
     phase: 'planning',
     lastNotice: transition.retreatedToHideout
-      ? `Nacht-Rückzug in den Unterschlupf · Tag ${transition.nextDay} (Heat ${heatText}).`
-      : `Ruhige Nacht im Unterschlupf · Tag ${transition.nextDay} (Heat ${heatText}).`,
+      ? `Nacht-Rückzug in den Unterschlupf · Tag ${transition.nextDay} (Heat ${heatText})${barkNote}.`
+      : `Ruhige Nacht im Unterschlupf · Tag ${transition.nextDay} (Heat ${heatText})${barkNote}.`,
   };
 }

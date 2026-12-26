@@ -13,10 +13,12 @@ import {
   cancelSessionRoute,
   createGameSession,
   endSessionDay,
+  feedVipDog,
   getOffersAtPos,
   launderMarkedCashAtDudsDave,
   previewSessionRoute,
   resolveSessionCheckpoint,
+  resolveVipDogRansom,
   startSessionOpportunity,
   startSessionRoute,
 } from '../engine/gameSession.ts';
@@ -139,7 +141,9 @@ export function App() {
   const minigameControlsHint =
     session.activeMinigame?.minigameId === 'police_chase'
       ? 'WASD / PFEILE / KLICK: Zur grünen Fluchttür'
-      : 'LEERTASTE / KLICK: Riegel treffen · ESC: Abbruch';
+      : session.activeMinigame?.minigameId === 'dog_park_labyrinth'
+        ? 'WASD / PFEILE: Pudel + Tor · LEERTASTE: Leckerli · ESC: Abbruch'
+        : 'LEERTASTE / KLICK: Riegel treffen · ESC: Abbruch';
 
   const heatPercent = Math.min(100, Math.max(0, snapshot.heat));
   const apPercent = Math.min(100, Math.round((snapshot.apRemaining / snapshot.apMax) * 100));
@@ -336,9 +340,46 @@ export function App() {
                     }
                     className="w-full border border-noir-brass bg-noir-amber-deep px-2.5 py-1.5 text-left font-dossier text-xs font-bold text-noir-chalk transition-colors hover:bg-noir-amber"
                   >
-                    Tresor knacken: {offer.opportunity.title}
+                    {offer.opportunity.minigameId === 'dog_park_labyrinth'
+                      ? `Pudel schnappen: ${offer.opportunity.title}`
+                      : `Tresor knacken: ${offer.opportunity.title}`}
                   </button>
                 ))}
+              </div>
+            )}
+
+            {snapshot.vipDog !== null && session.phase === 'planning' && (
+              <div className="mb-2 space-y-1.5 border border-noir-hideout bg-noir-void p-2 font-dossier text-[11px]">
+                <div className="font-bold tracking-wider text-noir-money uppercase">
+                  VIP-Pudel im Gepäck
+                  {snapshot.vipDog.isPoliceChiefDog ? ' (Polizeichef!)' : ''}
+                </div>
+                <div className="text-[10px] text-noir-fog">
+                  {snapshot.vipDog.fedToday
+                    ? 'Satt & ruhig bis morgen.'
+                    : 'Ohne Bio-Steak: +8 Heat nachts!'}
+                </div>
+                <button
+                  type="button"
+                  disabled={snapshot.vipDog.fedToday || snapshot.bioSteaks <= 0}
+                  onClick={() => setSession((prev) => feedVipDog(prev))}
+                  className="w-full border border-noir-money bg-noir-teal-shadow px-2 py-1 text-left text-noir-chalk hover:bg-noir-hideout disabled:cursor-not-allowed disabled:opacity-45"
+                >
+                  Bio-Steak verfüttern ({snapshot.bioSteaks}×)
+                </button>
+                {isAtHideout ? (
+                  <button
+                    type="button"
+                    onClick={() => setSession((prev) => resolveVipDogRansom(prev))}
+                    className="w-full border border-noir-marked bg-noir-amber-deep px-2 py-1 text-left text-noir-chalk hover:bg-noir-amber"
+                  >
+                    Lösegeld fordern (markiertes Geld)
+                  </button>
+                ) : (
+                  <div className="text-[10px] text-noir-paper">
+                    Lösegeld im Unterschlupf · Hehler im Pub.
+                  </div>
+                )}
               </div>
             )}
 

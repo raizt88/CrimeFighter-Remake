@@ -12,10 +12,13 @@ import {
   buyFakePassAtDudsDave,
   createGameSession,
   endSessionDay,
+  feedVipDog,
+  fenceVipDogAtPub,
   getActiveOffers,
   launderMarkedCashAtDudsDave,
   previewSessionRoute,
   resolveSessionCheckpoint,
+  resolveVipDogRansom,
   startSessionOpportunity,
   startSessionRoute,
 } from '../src/engine/gameSession.ts';
@@ -104,8 +107,10 @@ describe('headless game session controller', () => {
   });
 
   it('starts safe_crack at an active offer location, applies validated result, and rotates board', () => {
-    const base = createGameSession(1993);
-    const firstOffer = getActiveOffers(base)[0];
+    const base = createGameSession(1993, { mode: 'free' });
+    const firstOffer = getActiveOffers(base).find(
+      (entry) => entry.opportunity.minigameId === 'safe_crack',
+    );
     expect(firstOffer).toBeDefined();
     if (firstOffer === undefined) return;
 
@@ -367,5 +372,68 @@ describe('headless game session controller', () => {
     expect(buyFakePassAtDudsDave({ ...hotAtDave, markedCash: passCost }, 'marked').phase).toBe(
       'planning',
     );
+  });
+
+  it('handles vip_dog capture, barking upkeep, feeding, ransom, and pub fencing', () => {
+    const base = createGameSession(1993, { mode: 'free' });
+    const parkLoc = resolveLocationById(base.grid, 'dog_park');
+    expect(parkLoc).toBeDefined();
+    if (!parkLoc) return;
+
+    const atPark = { ...base, patrol: { ...base.patrol, pos: parkLoc.pos } };
+    const started = startSessionOpportunity(atPark, 'vip_dog');
+    expect(started.activeMinigame?.minigameId).toBe('dog_park_labyrinth');
+
+    const captured = applySessionMinigameResult(started, {
+      outcome: 'success',
+      lootCash: 0,
+      isMarkedCash: true,
+      heatDelta: 0,
+    });
+    expect(captured.vipDog).not.toBeNull();
+
+    // Ohne Bio-Steak bellt der Pudel nachts: 20 - 4 (Crime-Tag) + 8 (Gebell) = 24
+    const unfedNight = endSessionDay({
+      ...captured,
+      newspaper: {
+        ...captured.newspaper,
+        todayEvent: {
+          ...captured.newspaper.todayEvent,
+          extraNightlyHeatDecay: 0,
+        },
+      },
+      patrol: {
+        ...captured.patrol,
+        pos: DEFAULT_CITY_GRID.locations.hideout.pos,
+        heat: 20,
+      },
+    });
+    expect(unfedNight.patrol.heat).toBe(24);
+    expect(unfedNight.vipDog?.fedToday).toBe(false);
+
+    // Mit Bio-Steak bleibt er still
+    const fed = feedVipDog({ ...captured, bioSteaks: 1 });
+    expect(fed.bioSteaks).toBe(0);
+    expect(fed.vipDog?.fedToday).toBe(true);
+
+    // Lösegeld im Unterschlupf zahlt markiert aus
+    const ransomRes = resolveVipDogRansom({
+      ...fed,
+      vipDog: { isPoliceChiefDog: true, fedToday: true, bonusCash: 500, eventHeatDelta: 0 },
+      patrol: { ...fed.patrol, pos: DEFAULT_CITY_GRID.locations.hideout.pos, heat: 0 },
+    });
+    expect(ransomRes.vipDog).toBeNull();
+    expect(ransomRes.markedCash).toBe(9500);
+    expect(ransomRes.patrol.heat).toBe(35);
+
+    // Hehler im Pub zahlt sauber + Status
+    const fenceRes = fenceVipDogAtPub({
+      ...fed,
+      vipDog: { isPoliceChiefDog: false, fedToday: true, bonusCash: 0, eventHeatDelta: 0 },
+      patrol: { ...fed.patrol, pos: DEFAULT_CITY_GRID.locations.pub.pos, cash: 0, heat: 0 },
+    });
+    expect(fenceRes.vipDog).toBeNull();
+    expect(fenceRes.patrol.cash).toBe(2800);
+    expect(fenceRes.status).toBe(25);
   });
 });
