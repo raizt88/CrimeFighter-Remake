@@ -1,22 +1,40 @@
 import { useEffect, useRef, useState } from 'react';
-import { mountCityStage } from '../cityStage.ts';
-import { computeIntegerCanvasScale, type HoveredTileInfo, type HudSnapshot } from '../gameSnapshot.ts';
+import type { GridPos } from '../../engine/grid.ts';
+import type { RoutePreview } from '../../engine/pathfinding.ts';
+import { mountCityStage, type CityStageController } from '../cityStage.ts';
+import {
+  computeIntegerCanvasScale,
+  type HoveredTileInfo,
+  type HudSnapshot,
+} from '../gameSnapshot.ts';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from '../noirPalette.ts';
 
 interface NoirCanvasProps {
   readonly snapshot: HudSnapshot;
+  readonly routePreview: RoutePreview | null;
   readonly onTileHover: (info: HoveredTileInfo | null) => void;
+  readonly onTileClick: (pos: GridPos) => void;
   readonly onScaleChange: (scale: number) => void;
 }
 
-export function NoirCanvas({ snapshot, onTileHover, onScaleChange }: NoirCanvasProps) {
+export function NoirCanvas({
+  snapshot,
+  routePreview,
+  onTileHover,
+  onTileClick,
+  onScaleChange,
+}: NoirCanvasProps) {
   const frameRef = useRef<HTMLDivElement | null>(null);
   const hostRef = useRef<HTMLDivElement | null>(null);
+  const controllerRef = useRef<CityStageController | null>(null);
+  const initialSnapshotRef = useRef(snapshot);
   const hoverCallbackRef = useRef(onTileHover);
+  const clickCallbackRef = useRef(onTileClick);
   const scaleCallbackRef = useRef(onScaleChange);
   const [scale, setScale] = useState(2);
 
   hoverCallbackRef.current = onTileHover;
+  clickCallbackRef.current = onTileClick;
   scaleCallbackRef.current = onScaleChange;
 
   useEffect(() => {
@@ -42,12 +60,21 @@ export function NoirCanvas({ snapshot, onTileHover, onScaleChange }: NoirCanvasP
     const host = hostRef.current;
     if (host === null) return;
 
-    const controller = mountCityStage(host, snapshot, {
+    const controller = mountCityStage(host, initialSnapshotRef.current, {
       onTileHover: (info) => hoverCallbackRef.current(info),
+      onTileClick: (pos) => clickCallbackRef.current(pos),
     });
+    controllerRef.current = controller;
 
-    return () => controller.destroy();
-  }, [snapshot]);
+    return () => {
+      controllerRef.current = null;
+      controller.destroy();
+    };
+  }, []);
+
+  useEffect(() => {
+    controllerRef.current?.update(snapshot, routePreview);
+  }, [snapshot, routePreview]);
 
   return (
     <div

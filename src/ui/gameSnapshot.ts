@@ -1,4 +1,3 @@
-import { OPPORTUNITY_CATALOG } from '../data/catalog.ts';
 import type { Opportunity } from '../data/opportunity.schema.ts';
 import {
   DAILY_AP_BASE,
@@ -8,19 +7,13 @@ import {
   type TransportMode,
 } from '../engine/balance.ts';
 import {
-  DEFAULT_CITY_GRID,
-  type CityGrid,
-  type CityLocation,
-  type GridPos,
-} from '../engine/grid.ts';
-import {
-  createOpportunityBoard,
-  getActiveOpportunityDetails,
-  type ActiveOffer,
-  type BoardMode,
-} from '../engine/opportunityManager.ts';
-import { spawnPoliceUnits, type PoliceUnit } from '../engine/police.ts';
-import { createRng } from '../engine/rng.ts';
+  createGameSession,
+  getActiveOffers,
+  type GameSessionState,
+} from '../engine/gameSession.ts';
+import type { CityGrid, CityLocation, GridPos } from '../engine/grid.ts';
+import type { ActiveOffer, BoardMode } from '../engine/opportunityManager.ts';
+import type { CrimeAlertState, PoliceUnit } from '../engine/police.ts';
 import { CANVAS_HEIGHT, CANVAS_WIDTH } from './noirPalette.ts';
 
 export type HudOfferDetail = ActiveOffer & { readonly opportunity: Opportunity };
@@ -42,50 +35,41 @@ export interface HudSnapshot {
   readonly status: number;
   readonly heat: number;
   readonly heatProfile: HeatProfile;
+  readonly fakePassDurability: number;
   readonly transport: TransportMode;
   readonly boardMode: BoardMode;
   readonly playerPos: GridPos;
   readonly grid: CityGrid;
   readonly policeUnits: readonly PoliceUnit[];
+  readonly crimeAlert: CrimeAlertState | null;
   readonly activeOffers: readonly HudOfferDetail[];
 }
 
-export function createInitialHudSnapshot(seed = 1993): HudSnapshot {
-  const rng = createRng(seed);
-  const grid = DEFAULT_CITY_GRID;
-  const hideoutPos = grid.locations.hideout.pos;
-  const heat = 0;
-
-  const board = createOpportunityBoard(
-    OPPORTUNITY_CATALOG,
-    {
-      mode: 'dynamic',
-      activeVersion: 'v0.1',
-      startDay: 1,
-    },
-    rng,
-  );
-
+export function snapshotFromSession(session: GameSessionState): HudSnapshot {
   return {
-    seed,
-    day: 1,
-    maxDays: 14,
-    apRemaining: DAILY_AP_BASE,
+    seed: session.seed,
+    day: session.day,
+    maxDays: session.maxDays,
+    apRemaining: session.patrol.apRemaining,
     apMax: DAILY_AP_BASE,
-    cash: 600,
-    markedCash: 0,
-    status: 0,
-    heat,
-    heatProfile: getHeatProfile(heat),
-    transport: 'on_foot',
-    boardMode: board.mode,
-    playerPos: hideoutPos,
-    grid,
-    policeUnits: spawnPoliceUnits(grid, heat, rng, {
-      avoidPos: hideoutPos,
-    }),
-    activeOffers: getActiveOpportunityDetails(board, OPPORTUNITY_CATALOG),
+    cash: session.patrol.cash,
+    markedCash: session.markedCash,
+    status: session.status,
+    heat: session.patrol.heat,
+    heatProfile: getHeatProfile(session.patrol.heat),
+    fakePassDurability: session.patrol.fakePassDurability,
+    transport: session.patrol.transport,
+    boardMode: session.board.mode,
+    playerPos: session.patrol.pos,
+    grid: session.grid,
+    policeUnits: session.patrol.policeUnits,
+    crimeAlert: session.patrol.crimeAlert,
+    activeOffers: getActiveOffers(session),
   };
+}
+
+export function createInitialHudSnapshot(seed = 1993): HudSnapshot {
+  return snapshotFromSession(createGameSession(seed));
 }
 
 /**

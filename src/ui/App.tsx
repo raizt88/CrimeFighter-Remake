@@ -1,7 +1,23 @@
-import { useMemo, useState } from 'react';
-import { NoirCanvas } from './components/NoirCanvas.tsx';
+import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
-  createInitialHudSnapshot,
+  advanceSessionMovementStep,
+  applySessionMinigameResult,
+  cancelSessionRoute,
+  createGameSession,
+  endSessionDay,
+  getOffersAtPos,
+  previewSessionRoute,
+  resolveLocationById,
+  resolveSessionCheckpoint,
+  startSessionOpportunity,
+  startSessionRoute,
+} from '../engine/gameSession.ts';
+import { samePos, type GridPos } from '../engine/grid.ts';
+import { MinigameHost } from './components/MinigameHost.tsx';
+import { NoirCanvas } from './components/NoirCanvas.tsx';
+import { PoliceInterruptModal } from './components/PoliceInterruptModal.tsx';
+import {
+  snapshotFromSession,
   type HoveredTileInfo,
 } from './gameSnapshot.ts';
 import { CANVAS_HEIGHT, CANVAS_WIDTH, NOIR_HEX } from './noirPalette.ts';
@@ -19,13 +35,79 @@ const LEGEND_ITEMS = [
   { label: 'Waffenladen', color: NOIR_HEX.crimsonAlert },
   { label: 'Nacht-Kiosk', color: NOIR_HEX.neonCyan },
   { label: 'Zentralbank', color: NOIR_HEX.brassLight },
-  { label: 'Streifenwagen / Kegel', color: NOIR_HEX.sirenRed },
+  { label: 'Streife / Sichtkegel', color: NOIR_HEX.sirenRed },
+  { label: 'Zivilstreife (?)', color: NOIR_HEX.markedAmber },
 ] as const;
 
+const STEP_INTERVAL_MS = 140;
+
 export function App() {
-  const snapshot = useMemo(() => createInitialHudSnapshot(1993), []);
+  const [session, setSession] = useState(() => createGameSession(1993));
   const [hoveredTile, setHoveredTile] = useState<HoveredTileInfo | null>(null);
+  const [hoveredOfferLocationPos, setHoveredOfferLocationPos] = useState<GridPos | null>(null);
+  const [avoidVisibleDanger, setAvoidVisibleDanger] = useState(true);
   const [canvasScale, setCanvasScale] = useState(2);
+
+  const snapshot = useMemo(() => snapshotFromSession(session), [session]);
+  const offersHere = useMemo(
+    () => getOffersAtPos(session, session.patrol.pos),
+    [session],
+  );
+  const isAtHideout = samePos(
+    session.patrol.pos,
+    session.grid.locations.hideout.pos,
+  );
+
+  // Automatisches Feld-für-Feld-Ziehen während der Bewegung (stoppt sofort bei Polizei-Interrupt)
+  useEffect(() => {
+    if (session.phase !== 'moving') return;
+    const timer = window.setInterval(() => {
+      setSession((prev) => advanceSessionMovementStep(prev));
+    }, STEP_INTERVAL_MS);
+    return () => window.clearInterval(timer);
+  }, [session.phase]);
+
+  const previewTarget = useMemo(() => {
+    if (session.phase === 'moving') {
+      return session.pendingPath[session.pendingPath.length - 1] ?? null;
+    }
+    if (session.phase !== 'planning') return null;
+    return hoveredOfferLocationPos ?? hoveredTile?.pos ?? null;
+  }, [session.phase, session.pendingPath, hoveredOfferLocationPos, hoveredTile]);
+
+  const routePreview = useMemo(() => {
+    if (previewTarget === null) return null;
+    return previewSessionRoute(session, previewTarget, avoidVisibleDanger);
+  }, [session, previewTarget, avoidVisibleDanger]);
+
+  const handleTileClick = useCallback(
+    (pos: GridPos) => {
+      setSession((prev) => startSessionRoute(prev, pos, avoidVisibleDanger));
+    },
+    [avoidVisibleDanger],
+  );
+
+  const handleOfferClick = useCallback(
+    (locationId: string, opportunityId: string) => {
+      setSession((prev) => {
+        const loc = resolveLocationById(prev.grid, locationId);
+        if (loc === undefined) return prev;
+        if (samePos(prev.patrol.pos, loc.pos)) {
+          return startSessionOpportunity(prev, opportunityId);
+        }
+        return startSessionRoute(prev, loc.pos, avoidVisibleDanger);
+      });
+    },
+    [avoidVisibleDanger],
+  );
+
+  const activeMinigameOffer = useMemo(() => {
+    const active = session.activeMinigame;
+    if (active === null) return undefined;
+    return snapshot.activeOffers.find(
+      (offer) => offer.opportunityId === active.opportunityId,
+    );
+  }, [session.activeMinigame, snapshot.activeOffers]);
 
   const heatPercent = Math.min(100, Math.max(0, snapshot.heat));
   const apPercent = Math.round((snapshot.apRemaining / snapshot.apMax) * 100);
@@ -71,8 +153,8 @@ export function App() {
             </div>
           </div>
 
-          <div className="flex min-w-36 flex-col gap-1">
-            <div className="flex items-center justify-between text-[10px] uppercase">
+          <div className="flex min-w-44 flex-col gap-1">
+            <div className="flex items-center justify-between gap-3 text-[10px] uppercase">
               <span className="text-noir-fog">Heat</span>
               <span className="font-bold text-noir-siren-red">
                 {snapshot.heat}/100 · {snapshot.heatProfile.label}
@@ -101,6 +183,13 @@ export function App() {
           </div>
 
           <div className="flex flex-col">
+            <span className="text-[10px] text-noir-fog uppercase">Pass</span>
+            <span className="font-bold text-noir-brass">
+              {snapshot.fakePassDurability}×
+            </span>
+          </div>
+
+          <div className="flex flex-col">
             <span className="text-[10px] text-noir-fog uppercase">Status</span>
             <span className="font-bold text-noir-sodium">{snapshot.status}</span>
           </div>
@@ -111,37 +200,137 @@ export function App() {
         </div>
       </header>
 
-      {/* Hauptbereich: ganzzahlig skalierte Pixel-Bühne + Noir-Dossier */}
+      {/* Hauptbereich: ganzzahlig skalierte Pixel-Bühne (Karte ODER Minispiel) + Noir-Dossier */}
       <main className="flex min-h-0 flex-1 overflow-hidden">
         <section className="flex min-w-0 flex-1 flex-col">
-          <NoirCanvas
-            snapshot={snapshot}
-            onTileHover={setHoveredTile}
-            onScaleChange={setCanvasScale}
-          />
-          <footer className="flex shrink-0 items-center justify-between border-t border-noir-curb bg-noir-ink px-4 py-1.5 font-dossier text-[11px] text-noir-paper">
-            {hoveredTile !== null ? (
-              <span>
+          {session.phase === 'minigame' && session.activeMinigame !== null ? (
+            <MinigameHost
+              minigameId={session.activeMinigame.minigameId}
+              title={activeMinigameOffer?.opportunity.title ?? 'Tresorknacken'}
+              context={session.activeMinigame.context}
+              onComplete={(result) =>
+                setSession((prev) => applySessionMinigameResult(prev, result))
+              }
+              onScaleChange={setCanvasScale}
+            />
+          ) : (
+            <NoirCanvas
+              key={session.seed}
+              snapshot={snapshot}
+              routePreview={routePreview}
+              onTileHover={setHoveredTile}
+              onTileClick={handleTileClick}
+              onScaleChange={setCanvasScale}
+            />
+          )}
+
+          <footer className="flex shrink-0 items-center justify-between gap-3 border-t border-noir-curb bg-noir-ink px-4 py-1.5 font-dossier text-[11px] text-noir-paper">
+            {hoveredTile !== null && session.phase !== 'minigame' ? (
+              <span className="truncate">
                 Feld ({hoveredTile.pos.x}, {hoveredTile.pos.y}) ·{' '}
                 <span className="text-noir-brass">
                   {hoveredTile.location?.name ?? TILE_LABELS[hoveredTile.tile]}
                 </span>
-                {hoveredTile.location !== undefined
-                  ? ` — ${hoveredTile.location.description}`
-                  : ''}
+                {routePreview !== null && routePreview.reachable && routePreview.tileCount > 0 && (
+                  <span
+                    className={
+                      routePreview.apCost > snapshot.apRemaining
+                        ? ' text-noir-siren-red'
+                        : routePreview.dangerTileCount > 0
+                          ? ' text-noir-marked'
+                          : ' text-noir-hideout'
+                    }
+                  >
+                    {' '}
+                    · {routePreview.apCost} AP
+                    {routePreview.dangerTileCount > 0
+                      ? ` (${routePreview.dangerTileCount} Risiko)`
+                      : ' (sicher)'}
+                  </span>
+                )}
               </span>
             ) : (
-              <span className="text-noir-fog">
-                Raster 18×14 · Maus über die Stadtkarte bewegen, um Felder zu prüfen.
+              <span className="truncate text-noir-ivory">
+                {session.lastNotice ?? 'Bereit.'}
               </span>
             )}
-            <span className="text-noir-fog">
-              Transport: {snapshot.transport === 'on_foot' ? 'Zu Fuß (1 Feld/AP)' : 'Sportwagen (2 Felder/AP)'}
+
+            <span className="shrink-0 text-noir-fog">
+              {snapshot.crimeAlert !== null
+                ? `Alarm aktiv (${snapshot.crimeAlert.ticksRemaining} Ticks)`
+                : 'Zu Fuß (1 Feld/AP)'}
             </span>
           </footer>
         </section>
 
-        <aside className="flex w-72 shrink-0 flex-col gap-3 overflow-y-auto border-l border-noir-curb bg-noir-ink p-3">
+        <aside className="flex w-76 shrink-0 flex-col gap-3 overflow-y-auto border-l border-noir-curb bg-noir-ink p-3">
+          {/* Einsatz-Status / Aktuelle Aktionen */}
+          <div className="border border-noir-curb bg-noir-indigo p-2.5">
+            <h2 className="mb-1.5 font-dossier text-[11px] font-bold tracking-wider text-noir-brass uppercase">
+              Aktionen & Route
+            </h2>
+            {session.lastNotice !== null && (
+              <p className="mb-2 border border-noir-slate bg-noir-void p-1.5 font-dossier text-[11px] leading-snug text-noir-ivory">
+                {session.lastNotice}
+              </p>
+            )}
+
+            {offersHere.length > 0 && session.phase === 'planning' && (
+              <div className="mb-2 space-y-1.5">
+                {offersHere.map((offer) => (
+                  <button
+                    key={offer.opportunityId}
+                    type="button"
+                    onClick={() =>
+                      setSession((prev) =>
+                        startSessionOpportunity(prev, offer.opportunityId),
+                      )
+                    }
+                    className="w-full border border-noir-brass bg-noir-amber-deep px-2.5 py-1.5 text-left font-dossier text-xs font-bold text-noir-chalk transition-colors hover:bg-noir-amber"
+                  >
+                    Tresor knacken: {offer.opportunity.title}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <label className="mb-2 flex cursor-pointer items-center gap-2 font-dossier text-[11px] text-noir-paper">
+              <input
+                type="checkbox"
+                checked={avoidVisibleDanger}
+                onChange={(event) => setAvoidVisibleDanger(event.target.checked)}
+                className="accent-noir-sodium"
+              />
+              <span>Sichtbare Gefahrenzonen meiden</span>
+            </label>
+
+            <div className="flex gap-2">
+              {session.phase === 'moving' && (
+                <button
+                  type="button"
+                  onClick={() => setSession((prev) => cancelSessionRoute(prev))}
+                  className="flex-1 border border-noir-slate bg-noir-void px-2 py-1 font-dossier text-[11px] text-noir-ivory hover:border-noir-brass"
+                >
+                  Stopp
+                </button>
+              )}
+
+              <button
+                type="button"
+                disabled={session.phase !== 'planning' && session.phase !== 'moving'}
+                onClick={() => setSession((prev) => endSessionDay(prev))}
+                className={
+                  snapshot.apRemaining === 0 && !isAtHideout
+                    ? 'flex-1 border border-noir-siren-red bg-noir-crimson-dark px-2 py-1 font-dossier text-[11px] font-bold text-noir-chalk hover:bg-noir-crimson disabled:opacity-50'
+                    : 'flex-1 border border-noir-curb bg-noir-void px-2 py-1 font-dossier text-[11px] text-noir-ivory hover:border-noir-sodium disabled:opacity-50'
+                }
+              >
+                {isAtHideout ? 'Tag beenden' : 'Nacht-Rückzug (+5 Heat)'}
+              </button>
+            </div>
+          </div>
+
+          {/* Schwarzes Brett */}
           <div className="border border-noir-curb bg-noir-indigo p-2.5">
             <h2 className="mb-1.5 font-dossier text-[11px] font-bold tracking-wider text-noir-brass uppercase">
               Schwarzes Brett
@@ -153,43 +342,72 @@ export function App() {
             <ul className="space-y-2">
               {snapshot.activeOffers.map((offer) => {
                 const topOutcome = offer.opportunity.outcomes[0];
+                const loc = resolveLocationById(
+                  snapshot.grid,
+                  offer.opportunity.location,
+                );
+                const here =
+                  loc !== undefined && samePos(snapshot.playerPos, loc.pos);
+
                 return (
-                  <li
-                    key={offer.opportunityId}
-                    className="border border-noir-slate bg-noir-void p-2"
-                  >
-                    <div className="flex items-start justify-between gap-2">
-                      <span className="text-xs font-semibold text-noir-ivory">
-                        {offer.opportunity.title}
-                      </span>
-                      <span className="shrink-0 font-dossier text-[10px] text-noir-sodium">
-                        bis T{offer.expiresOnDay}
-                      </span>
-                    </div>
-                    <div className="mt-1 flex items-center justify-between font-dossier text-[10px] text-noir-paper">
-                      <span>Ort: {offer.opportunity.location}</span>
-                      {topOutcome !== undefined && (
-                        <span
-                          className={
-                            topOutcome.isMarkedCash ? 'text-noir-marked' : 'text-noir-money'
-                          }
-                        >
-                          {topOutcome.cash.toLocaleString('de-DE')} €
-                          {topOutcome.isMarkedCash ? ' *' : ''}
+                  <li key={offer.opportunityId}>
+                    <button
+                      type="button"
+                      disabled={session.phase !== 'planning' && session.phase !== 'moving'}
+                      onMouseEnter={() =>
+                        setHoveredOfferLocationPos(loc?.pos ?? null)
+                      }
+                      onMouseLeave={() => setHoveredOfferLocationPos(null)}
+                      onClick={() =>
+                        handleOfferClick(
+                          offer.opportunity.location,
+                          offer.opportunityId,
+                        )
+                      }
+                      className={`w-full border p-2 text-left transition-colors disabled:opacity-60 ${
+                        here
+                          ? 'border-noir-brass bg-noir-amber-deep/40 hover:bg-noir-amber-deep/70'
+                          : 'border-noir-slate bg-noir-void hover:border-noir-sodium'
+                      }`}
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <span className="text-xs font-semibold text-noir-ivory">
+                          {offer.opportunity.title}
                         </span>
-                      )}
-                    </div>
+                        <span className="shrink-0 font-dossier text-[10px] text-noir-sodium">
+                          bis T{offer.expiresOnDay}
+                        </span>
+                      </div>
+                      <div className="mt-1 flex items-center justify-between font-dossier text-[10px] text-noir-paper">
+                        <span>
+                          {here ? 'Vor Ort — starten!' : `Ort: ${loc?.name ?? offer.opportunity.location}`}
+                        </span>
+                        {topOutcome !== undefined && (
+                          <span
+                            className={
+                              topOutcome.isMarkedCash
+                                ? 'text-noir-marked'
+                                : 'text-noir-money'
+                            }
+                          >
+                            {topOutcome.cash.toLocaleString('de-DE')} €
+                            {topOutcome.isMarkedCash ? ' *' : ''}
+                          </span>
+                        )}
+                      </div>
+                    </button>
                   </li>
                 );
               })}
             </ul>
           </div>
 
+          {/* Stadt-Legende */}
           <div className="border border-noir-curb bg-noir-indigo p-2.5">
             <h2 className="mb-1.5 font-dossier text-[11px] font-bold tracking-wider text-noir-brass uppercase">
               Stadt-Legende
             </h2>
-            <ul className="space-y-1.5 text-xs text-noir-paper">
+            <ul className="space-y-1 text-xs text-noir-paper">
               {LEGEND_ITEMS.map((item) => (
                 <li key={item.label} className="flex items-center gap-2">
                   <span
@@ -202,16 +420,39 @@ export function App() {
             </ul>
           </div>
 
-          <div className="mt-auto border border-noir-slate bg-noir-void p-2.5 font-dossier text-[11px] text-noir-fog">
-            <div className="mb-1 text-noir-ivory">Nächster Ausbau</div>
-            <p className="leading-relaxed">
-              Klick-Routing, Polizei-Interrupts sowie die beiden v0.1-Minispiele
-              (<span className="text-noir-paper">police_chase</span>,{' '}
-              <span className="text-noir-paper">safe_crack</span>) werden im nächsten Schritt angedockt.
-            </p>
-          </div>
+          {session.phase === 'game_over' && (
+            <div className="mt-auto border-2 border-noir-brass bg-noir-void p-3 font-dossier text-xs">
+              <div className="font-bold tracking-wider text-noir-brass uppercase">
+                {session.endReason === 'busted' ? 'Festgenommen' : 'Run beendet'}
+              </div>
+              <p className="mt-1 text-noir-paper">
+                Bargeld: {snapshot.cash.toLocaleString('de-DE')} € · Markiert:{' '}
+                {snapshot.markedCash.toLocaleString('de-DE')} € · Status:{' '}
+                {snapshot.status}
+              </p>
+              <button
+                type="button"
+                onClick={() => setSession(createGameSession(session.seed + 1))}
+                className="mt-2 w-full border border-noir-brass bg-noir-amber-deep px-2 py-1 font-bold text-noir-chalk hover:bg-noir-amber"
+              >
+                Neuer Run
+              </button>
+            </div>
+          )}
         </aside>
       </main>
+
+      {session.phase === 'interrupt' && session.activeInterrupt !== null && (
+        <PoliceInterruptModal
+          interrupt={session.activeInterrupt}
+          heat={snapshot.heat}
+          cash={snapshot.cash}
+          fakePassDurability={snapshot.fakePassDurability}
+          onChoose={(choice) =>
+            setSession((prev) => resolveSessionCheckpoint(prev, choice))
+          }
+        />
+      )}
     </div>
   );
 }

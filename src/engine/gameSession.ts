@@ -1,0 +1,736 @@
+import type {
+  CrewMemberStats,
+  MinigameContext,
+  MinigameResult,
+} from '../contracts/minigame.ts';
+import { OPPORTUNITY_CATALOG } from '../data/catalog.ts';
+import {
+  minigameResultSchema,
+  type Opportunity,
+} from '../data/opportunity.schema.ts';
+import {
+  applyHeatDelta,
+  DAILY_AP_BASE,
+  type TransportMode,
+} from './balance.ts';
+import {
+  DEFAULT_CITY_GRID,
+  samePos,
+  type CityGrid,
+  type GridPos,
+  type LocationId,
+} from './grid.ts';
+import {
+  advanceOpportunityDay,
+  createOpportunityBoard,
+  getActiveOpportunityDetails,
+  markOpportunityCompleted,
+  resolveOpportunityOutcome,
+  type ActiveOffer,
+  type BoardMode,
+  type OpportunityBoardState,
+} from './opportunityManager.ts';
+import { computeRoutePreview, type RoutePreview } from './pathfinding.ts';
+import {
+  endDay,
+  resolveCheckpoint,
+  resolveRaidOutcome,
+  simulateMovement,
+  spawnPoliceUnits,
+  triggerCrimeAlert,
+  type CheckpointChoice,
+  type PatrolStepState,
+  type PoliceInterrupt,
+} from './police.ts';
+import { createRng } from './rng.ts';
+
+export const GAME_SESSION_SCHEMA_VERSION = 1;
+export const DEFAULT_MAX_DAYS = 14;
+export const DEFAULT_STARTING_CASH = 600;
+export const DEFAULT_FAKE_PASS_DURABILITY = 2;
+
+export type GamePhase =
+  | 'planning'
+  | 'moving'
+  | 'interrupt'
+  | 'minigame'
+  | 'game_over';
+
+export type GameEndReason = 'day_limit' | 'busted' | null;
+
+export interface ActiveMinigameSession {
+  readonly minigameId: string;
+  readonly opportunityId: string;
+  readonly targetPos: GridPos;
+  readonly context: MinigameContext;
+}
+
+export interface GameSessionState {
+  readonly schemaVersion: number;
+  readonly seed: number;
+  readonly rngState: number;
+  readonly day: number;
+  readonly maxDays: number;
+  readonly phase: GamePhase;
+  readonly grid: CityGrid;
+  readonly patrol: PatrolStepState;
+  readonly markedCash: number;
+  readonly status: number;
+  readonly board: OpportunityBoardState;
+  readonly committedCrimeToday: boolean;
+  readonly pendingPath: readonly GridPos[];
+  readonly activeInterrupt: PoliceInterrupt | null;
+  readonly activeMinigame: ActiveMinigameSession | null;
+  readonly lastNotice: string | null;
+  readonly endReason: GameEndReason;
+}
+
+export type OfferWithOpportunity = ActiveOffer & {
+  readonly opportunity: Opportunity;
+};
+
+const DEFAULT_CREW_ID = 'boss';
+const DEFAULT_CREW_STATS: Readonly<Record<string, CrewMemberStats>> = {
+  [DEFAULT_CREW_ID]: {
+    strength: 5,
+    intelligence: 6,
+    brutality: 4,
+  },
+};
+
+export function resolveLocationById(
+  grid: CityGrid,
+  locationId: string,
+): CityGrid['locations'][LocationId] | undefined {
+  if (locationId === 'hideout') return grid.locations.hideout;
+  if (locationId === 'pub') return grid.locations.pub;
+  if (locationId === 'weapon_shop') return grid.locations.weapon_shop;
+  if (locationId === 'bank') return grid.locations.bank;
+  if (locationId === 'kiosk') return grid.locations.kiosk;
+  return undefined;
+}
+
+export function createGameSession(
+  seed = 1993,
+  options?: {
+    readonly grid?: CityGrid;
+    readonly mode?: BoardMode;
+    readonly maxDays?: number;
+    readonly startingCash?: number;
+    readonly transport?: TransportMode;
+    readonly fakePassDurability?: number;
+  },
+): GameSessionState {
+  const rng = createRng(seed);
+  const grid = options?.grid ?? DEFAULT_CITY_GRID;
+  const hideoutPos = grid.locations.hideout.pos;
+
+  const board = createOpportunityBoard(
+    OPPORTUNITY_CATALOG,
+    {
+      mode: options?.mode ?? 'dynamic',
+      activeVersion: 'v0.1',
+      startDay: 1,
+    },
+    rng,
+  );
+
+  const patrol: PatrolStepState = {
+    pos: hideoutPos,
+    apRemaining: DAILY_AP_BASE,
+    carStepBuffer: 0,
+    heat: 0,
+    transport: options?.transport ?? 'on_foot',
+    hasPoliceScanner: false,
+    fakePassDurability: options?.fakePassDurability ?? DEFAULT_FAKE_PASS_DURABILITY,
+    cash: options?.startingCash ?? DEFAULT_STARTING_CASH,
+    policeUnits: spawnPoliceUnits(grid, 0, rng, {
+      avoidPos: hideoutPos,
+    }),
+    crimeAlert: null,
+  };
+
+  return {
+    schemaVersion: GAME_SESSION_SCHEMA_VERSION,
+    seed,
+    rngState: rng.getState(),
+    day: 1,
+    maxDays: options?.maxDays ?? DEFAULT_MAX_DAYS,
+    phase: 'planning',
+    grid,
+    patrol,
+    markedCash: 0,
+    status: 0,
+    board,
+    committedCrimeToday: false,
+    pendingPath: [],
+    activeInterrupt: null,
+    activeMinigame: null,
+    lastNotice: 'Ziel auf der Karte anklicken oder Tipp vom Schwarzen Brett wählen.',
+    endReason: null,
+  };
+}
+
+export function getActiveOffers(
+  session: GameSessionState,
+): readonly OfferWithOpportunity[] {
+  return getActiveOpportunityDetails(session.board, OPPORTUNITY_CATALOG);
+}
+
+export function getOffersAtPos(
+  session: GameSessionState,
+  pos: GridPos,
+): readonly OfferWithOpportunity[] {
+  return getActiveOffers(session).filter((offer) => {
+    const loc = resolveLocationById(session.grid, offer.opportunity.location);
+    return loc !== undefined && samePos(loc.pos, pos);
+  });
+}
+
+export function previewSessionRoute(
+  session: GameSessionState,
+  target: GridPos,
+  avoidVisibleDanger = true,
+): RoutePreview {
+  return computeRoutePreview(session.grid, session.patrol.pos, target, {
+    transport: session.patrol.transport,
+    policeUnits: session.patrol.policeUnits,
+    heat: session.patrol.heat,
+    avoidVisibleDanger,
+  });
+}
+
+export function startSessionRoute(
+  session: GameSessionState,
+  target: GridPos,
+  avoidVisibleDanger = true,
+): GameSessionState {
+  if (session.phase !== 'planning' && session.phase !== 'moving') {
+    return session;
+  }
+
+  if (samePos(session.patrol.pos, target)) {
+    return {
+      ...session,
+      phase: 'planning',
+      pendingPath: [],
+    };
+  }
+
+  const preview = previewSessionRoute(session, target, avoidVisibleDanger);
+  if (!preview.reachable) {
+    return {
+      ...session,
+      lastNotice: 'Ziel nicht erreichbar (Häuserblock oder für Transport gesperrt).',
+    };
+  }
+
+  if (preview.apCost > session.patrol.apRemaining) {
+    return {
+      ...session,
+      lastNotice: `Nicht genug AP (${preview.apCost} benötigt, ${session.patrol.apRemaining} übrig).`,
+    };
+  }
+
+  return {
+    ...session,
+    phase: 'moving',
+    pendingPath: preview.path,
+    lastNotice:
+      preview.dangerTileCount > 0
+        ? `Route gestartet (${preview.apCost} AP, ${preview.dangerTileCount} Gefahrenfeld(er)).`
+        : `Route gestartet (${preview.apCost} AP, unauffällig).`,
+  };
+}
+
+export function cancelSessionRoute(session: GameSessionState): GameSessionState {
+  if (session.phase !== 'moving') return session;
+  return {
+    ...session,
+    phase: 'planning',
+    pendingPath: [],
+    lastNotice: 'Bewegung gestoppt.',
+  };
+}
+
+export function advanceSessionMovementStep(
+  session: GameSessionState,
+): GameSessionState {
+  if (session.phase !== 'moving') return session;
+
+  const nextPos = session.pendingPath[0];
+  if (nextPos === undefined) {
+    return {
+      ...session,
+      phase: 'planning',
+      pendingPath: [],
+    };
+  }
+
+  const rng = createRng(session.rngState);
+  const stepRes = simulateMovement(session.grid, session.patrol, [nextPos], rng);
+  const remaining = session.pendingPath.slice(stepRes.traversedPath.length);
+
+  if (stepRes.status === 'interrupted' && stepRes.interrupt !== undefined) {
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: stepRes.state,
+      pendingPath: remaining,
+      phase: 'interrupt',
+      activeInterrupt: stepRes.interrupt,
+      lastNotice:
+        stepRes.interrupt.reason === 'intercept'
+          ? 'Polizeikontrolle! Direkt abgefangen.'
+          : 'Polizeikontrolle! Im Sichtkegel entdeckt.',
+    };
+  }
+
+  if (stepRes.status === 'out_of_ap') {
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: stepRes.state,
+      pendingPath: [],
+      phase: 'planning',
+      lastNotice: 'AP aufgebraucht. Tag beenden für Nacht-Rückzug (+5 Heat).',
+    };
+  }
+
+  if (stepRes.status === 'blocked') {
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: stepRes.state,
+      pendingPath: [],
+      phase: 'planning',
+      lastNotice: 'Weg blockiert — Route abgebrochen.',
+    };
+  }
+
+  if (remaining.length === 0) {
+    const offersHere = getOffersAtPos(
+      { ...session, patrol: stepRes.state },
+      stepRes.state.pos,
+    );
+    const firstOffer = offersHere[0];
+    const arrivalNotice =
+      firstOffer !== undefined
+        ? `Angekommen: ${firstOffer.opportunity.title} bereit zum Einsatz.`
+        : samePos(stepRes.state.pos, session.grid.locations.hideout.pos)
+          ? 'Zurück im Unterschlupf. Hier kannst du den Tag ruhig beenden.'
+          : 'Ziel erreicht.';
+
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: stepRes.state,
+      pendingPath: [],
+      phase: 'planning',
+      lastNotice: arrivalNotice,
+    };
+  }
+
+  return {
+    ...session,
+    rngState: rng.getState(),
+    patrol: stepRes.state,
+    pendingPath: remaining,
+    phase: 'moving',
+  };
+}
+
+export function resolveSessionCheckpoint(
+  session: GameSessionState,
+  choice: CheckpointChoice,
+): GameSessionState {
+  if (session.phase !== 'interrupt' || session.activeInterrupt === null) {
+    return session;
+  }
+
+  const interrupt = session.activeInterrupt;
+  const optionInfo = interrupt.options.find((opt) => opt.choice === choice);
+  if (optionInfo === undefined || !optionInfo.enabled) {
+    return {
+      ...session,
+      lastNotice: optionInfo?.reason ?? 'Option derzeit nicht verfügbar.',
+    };
+  }
+
+  const rng = createRng(session.rngState);
+  const res = resolveCheckpoint(session.patrol, interrupt, choice, rng);
+
+  if (res.outcome === 'cleared') {
+    const resumeMoving = session.pendingPath.length > 0;
+    const notice =
+      choice === 'fake_pass'
+        ? `Falscher Pass akzeptiert (${res.state.fakePassDurability} Nutzungen übrig).`
+        : `Streife bestochen (-${optionInfo.bribeCost ?? 0} €).`;
+
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: res.state,
+      activeInterrupt: null,
+      phase: resumeMoving ? 'moving' : 'planning',
+      lastNotice: notice,
+    };
+  }
+
+  // Vorläufige Flucht-Auflösung bis police_chase als eigenes Minispiel ergänzt wird.
+  if (res.raidTriggered) {
+    const escapedRaid = rng.next() < 0.7;
+    const afterRaid = resolveRaidOutcome(
+      session.grid,
+      res.state,
+      escapedRaid,
+      rng,
+    );
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: afterRaid,
+      pendingPath: [],
+      activeInterrupt: null,
+      phase: escapedRaid ? 'planning' : 'game_over',
+      endReason: escapedRaid ? null : 'busted',
+      lastNotice: escapedRaid
+        ? 'Razzia! Durch die Hinterhöfe entkommen (police_chase folgt) — Heat 65.'
+        : 'Razzia! Festgenommen — Run beendet.',
+    };
+  }
+
+  // Bei fehlgeschlagenem fake_pass addiert resolveCheckpoint bereits +5 Heat; Flucht addiert +5 nur bei 'flee'.
+  const flightHeatDelta = choice === 'flee' ? 5 : 0;
+  const chaseHeat =
+    flightHeatDelta > 0
+      ? applyHeatDelta(res.state.heat, flightHeatDelta)
+      : { heat: res.state.heat, raidTriggered: false };
+  const nextPatrol = { ...res.state, heat: chaseHeat.heat };
+  if (chaseHeat.raidTriggered) {
+    const escapedRaid = rng.next() < 0.7;
+    const afterRaid = resolveRaidOutcome(
+      session.grid,
+      nextPatrol,
+      escapedRaid,
+      rng,
+    );
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: afterRaid,
+      pendingPath: [],
+      activeInterrupt: null,
+      phase: escapedRaid ? 'planning' : 'game_over',
+      endReason: escapedRaid ? null : 'busted',
+      lastNotice: escapedRaid
+        ? 'Flucht eskalierte zur Razzia — knapp entkommen (police_chase folgt).'
+        : 'Flucht gescheitert — bei Razzia festgenommen.',
+    };
+  }
+
+  return {
+    ...session,
+    rngState: rng.getState(),
+    patrol: nextPatrol,
+    pendingPath: [],
+    activeInterrupt: null,
+    phase: 'planning',
+    lastNotice:
+      choice === 'fake_pass'
+        ? 'Pass aufgeflogen (+5 Heat)! Flucht durch Hinterhof (police_chase folgt).'
+        : 'Flucht durch Hinterhof (+5 Heat; police_chase folgt).',
+  };
+}
+
+export function startSessionOpportunity(
+  session: GameSessionState,
+  opportunityId: string,
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+
+  const offer = getActiveOffers(session).find(
+    (entry) => entry.opportunityId === opportunityId,
+  );
+  if (offer === undefined) {
+    return {
+      ...session,
+      lastNotice: 'Dieser Tipp ist auf dem Schwarzen Brett nicht mehr aktiv.',
+    };
+  }
+
+  const targetLoc = resolveLocationById(session.grid, offer.opportunity.location);
+  if (targetLoc === undefined || !samePos(session.patrol.pos, targetLoc.pos)) {
+    return {
+      ...session,
+      lastNotice: `Du musst zuerst zu „${targetLoc?.name ?? offer.opportunity.location}“ laufen.`,
+    };
+  }
+
+  const rng = createRng(session.rngState);
+  const minigameSeed = rng.nextInt(1, 0x7ffffffe);
+  const context: MinigameContext = {
+    memberIds: [DEFAULT_CREW_ID],
+    stats: DEFAULT_CREW_STATS,
+    itemIds: session.patrol.hasPoliceScanner ? ['police_scanner'] : [],
+    perkIds: [],
+    heat: session.patrol.heat,
+    seed: minigameSeed,
+    opportunityId: offer.opportunityId,
+    difficulty: offer.opportunity.tier ?? 1,
+  };
+
+  return {
+    ...session,
+    rngState: rng.getState(),
+    phase: 'minigame',
+    pendingPath: [],
+    activeMinigame: {
+      minigameId: offer.opportunity.minigameId,
+      opportunityId: offer.opportunityId,
+      targetPos: targetLoc.pos,
+      context,
+    },
+    lastNotice: `Einsatz läuft: ${offer.opportunity.title}.`,
+  };
+}
+
+export function applySessionMinigameResult(
+  session: GameSessionState,
+  rawResult: MinigameResult,
+): GameSessionState {
+  if (session.phase !== 'minigame' || session.activeMinigame === null) {
+    return session;
+  }
+
+  const result = minigameResultSchema.parse(rawResult);
+  const active = session.activeMinigame;
+  const offer = getActiveOffers(session).find(
+    (entry) => entry.opportunityId === active.opportunityId,
+  );
+  const rng = createRng(session.rngState);
+
+  let nextPatrol = session.patrol;
+  let nextMarkedCash = session.markedCash;
+  let nextStatus = session.status;
+  let nextBoard = session.board;
+  let committedCrimeToday = session.committedCrimeToday;
+  let raidTriggered: boolean;
+  let notice: string;
+
+  if (result.outcome === 'escaped') {
+    const heatRes = applyHeatDelta(nextPatrol.heat, result.heatDelta);
+    nextPatrol = { ...nextPatrol, heat: heatRes.heat };
+    raidTriggered = heatRes.raidTriggered;
+    notice = `Einsatz abgebrochen (Heat ${result.heatDelta >= 0 ? `+${result.heatDelta}` : result.heatDelta}).`;
+  } else if (result.outcome === 'busted') {
+    committedCrimeToday = true;
+    const heatRes = applyHeatDelta(nextPatrol.heat, result.heatDelta);
+    nextPatrol = triggerCrimeAlert(
+      { ...nextPatrol, heat: heatRes.heat },
+      active.targetPos,
+    );
+    raidTriggered = heatRes.raidTriggered;
+    notice = `Alarm ausgelöst! Keine Beute (Heat +${result.heatDelta}). Streifen rücken an!`;
+  } else if (offer !== undefined) {
+    committedCrimeToday = true;
+    const opp = offer.opportunity;
+    const chosenOutcome =
+      result.outcome === 'success'
+        ? opp.outcomes[0]
+        : (opp.outcomes[1] ?? opp.outcomes[0]);
+
+    if (chosenOutcome === undefined) {
+      throw new Error(`Opportunity "${opp.id}" defines no outcomes.`);
+    }
+
+    const resolved = resolveOpportunityOutcome(opp, chosenOutcome.type, rng);
+    const totalHeatDelta = resolved.heatDelta + result.heatDelta;
+    const heatRes = applyHeatDelta(nextPatrol.heat, totalHeatDelta);
+
+    if (resolved.isMarkedCash) {
+      nextMarkedCash += resolved.lootCash;
+    } else {
+      nextPatrol = {
+        ...nextPatrol,
+        cash: nextPatrol.cash + resolved.lootCash,
+      };
+    }
+
+    nextStatus += resolved.statusDelta + (result.statusDelta ?? 0);
+    nextPatrol = triggerCrimeAlert(
+      { ...nextPatrol, heat: heatRes.heat },
+      active.targetPos,
+    );
+    nextBoard = markOpportunityCompleted(
+      nextBoard,
+      OPPORTUNITY_CATALOG,
+      offer.opportunityId,
+      rng,
+    );
+    raidTriggered = heatRes.raidTriggered;
+
+    const twistLabel =
+      resolved.triggeredFlags.length > 0
+        ? ` · Twist: ${resolved.triggeredFlags.join(', ')}`
+        : '';
+    const cashLabel = resolved.isMarkedCash
+      ? `${resolved.lootCash.toLocaleString('de-DE')} € markiert`
+      : `${resolved.lootCash.toLocaleString('de-DE')} €`;
+    const prefix =
+      result.outcome === 'success' ? 'Tresor geknackt' : 'Teilbeute gesichert';
+    notice = `${prefix}: +${cashLabel} · Heat +${totalHeatDelta}${twistLabel}`;
+  } else {
+    committedCrimeToday = true;
+    const heatRes = applyHeatDelta(nextPatrol.heat, result.heatDelta);
+    if (result.isMarkedCash) {
+      nextMarkedCash += result.lootCash;
+    } else {
+      nextPatrol = {
+        ...nextPatrol,
+        cash: nextPatrol.cash + result.lootCash,
+      };
+    }
+    nextStatus += result.statusDelta ?? 0;
+    nextPatrol = { ...nextPatrol, heat: heatRes.heat };
+    raidTriggered = heatRes.raidTriggered;
+    notice = `Einsatz beendet (+${result.lootCash} €).`;
+  }
+
+  if (raidTriggered) {
+    const escapedRaid = rng.next() < 0.75;
+    nextPatrol = resolveRaidOutcome(
+      session.grid,
+      nextPatrol,
+      escapedRaid,
+      rng,
+    );
+    return {
+      ...session,
+      rngState: rng.getState(),
+      patrol: nextPatrol,
+      markedCash: nextMarkedCash,
+      status: nextStatus,
+      board: nextBoard,
+      committedCrimeToday,
+      activeMinigame: null,
+      phase: escapedRaid ? 'planning' : 'game_over',
+      endReason: escapedRaid ? null : 'busted',
+      lastNotice: escapedRaid
+        ? `${notice} — Razzia! Knapp entkommen (Heat 65).`
+        : `${notice} — Razzia! Festgenommen.`,
+    };
+  }
+
+  return {
+    ...session,
+    rngState: rng.getState(),
+    patrol: nextPatrol,
+    markedCash: nextMarkedCash,
+    status: nextStatus,
+    board: nextBoard,
+    committedCrimeToday,
+    activeMinigame: null,
+    phase: 'planning',
+    lastNotice: notice,
+  };
+}
+
+export function endSessionDay(session: GameSessionState): GameSessionState {
+  if (session.phase !== 'planning' && session.phase !== 'moving') {
+    return session;
+  }
+
+  const rng = createRng(session.rngState);
+  const transition = endDay(
+    session.grid,
+    session.patrol,
+    session.day,
+    session.committedCrimeToday,
+    rng,
+  );
+
+  if (transition.raidTriggered) {
+    const escapedRaid = rng.next() < 0.75;
+    const afterRaid = resolveRaidOutcome(
+      session.grid,
+      transition.state,
+      escapedRaid,
+      rng,
+    );
+    const nextBoard = advanceOpportunityDay(
+      session.board,
+      OPPORTUNITY_CATALOG,
+      transition.nextDay,
+      rng,
+    );
+
+    if (!escapedRaid) {
+      return {
+        ...session,
+        rngState: rng.getState(),
+        day: Math.min(transition.nextDay, session.maxDays),
+        patrol: afterRaid,
+        board: nextBoard,
+        pendingPath: [],
+        committedCrimeToday: false,
+        phase: 'game_over',
+        endReason: 'busted',
+        lastNotice: 'Nächtliche Razzia — im Unterschlupf hochgenommen!',
+      };
+    }
+
+    const reachedLimit = transition.nextDay > session.maxDays;
+    return {
+      ...session,
+      rngState: rng.getState(),
+      day: reachedLimit ? session.maxDays : transition.nextDay,
+      patrol: afterRaid,
+      board: nextBoard,
+      pendingPath: [],
+      committedCrimeToday: false,
+      phase: reachedLimit ? 'game_over' : 'planning',
+      endReason: reachedLimit ? 'day_limit' : null,
+      lastNotice: reachedLimit
+        ? 'Tag 14 abgeschlossen — Run beendet!'
+        : 'Nacht-Razzia überstanden (Heat 65). Neuer Tag beginnt.',
+    };
+  }
+
+  if (transition.nextDay > session.maxDays) {
+    return {
+      ...session,
+      rngState: rng.getState(),
+      day: session.maxDays,
+      patrol: transition.state,
+      pendingPath: [],
+      committedCrimeToday: false,
+      phase: 'game_over',
+      endReason: 'day_limit',
+      lastNotice: `Tag ${session.maxDays} abgeschlossen — Endbilanz steht.`,
+    };
+  }
+
+  const nextBoard = advanceOpportunityDay(
+    session.board,
+    OPPORTUNITY_CATALOG,
+    transition.nextDay,
+    rng,
+  );
+  const heatDelta = transition.state.heat - session.patrol.heat;
+  const heatText = heatDelta <= 0 ? `${heatDelta}` : `+${heatDelta}`;
+
+  return {
+    ...session,
+    rngState: rng.getState(),
+    day: transition.nextDay,
+    patrol: transition.state,
+    board: nextBoard,
+    pendingPath: [],
+    committedCrimeToday: false,
+    phase: 'planning',
+    lastNotice: transition.retreatedToHideout
+      ? `Nacht-Rückzug in den Unterschlupf · Tag ${transition.nextDay} (Heat ${heatText}).`
+      : `Ruhige Nacht im Unterschlupf · Tag ${transition.nextDay} (Heat ${heatText}).`,
+  };
+}

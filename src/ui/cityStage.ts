@@ -11,8 +11,10 @@ import {
   getTile,
   type CityGrid,
   type CityLocation,
+  type GridPos,
   type LocationId,
 } from '../engine/grid.ts';
+import type { RoutePreview } from '../engine/pathfinding.ts';
 import { getVisionCone, type PoliceUnit } from '../engine/police.ts';
 import { createRng } from '../engine/rng.ts';
 import type { HoveredTileInfo, HudSnapshot } from './gameSnapshot.ts';
@@ -26,12 +28,15 @@ import {
   NOIR_INT,
   TILE_SIZE,
 } from './noirPalette.ts';
+import { enqueuePixiLifecycle } from './pixiLifecycle.ts';
 
 export interface CityStageOptions {
   readonly onTileHover?: (info: HoveredTileInfo | null) => void;
+  readonly onTileClick?: (pos: GridPos) => void;
 }
 
 export interface CityStageController {
+  update(snapshot: HudSnapshot, routePreview: RoutePreview | null): void;
   destroy(): void;
 }
 
@@ -49,9 +54,6 @@ interface RainDrop {
   readonly speedX: number;
 }
 
-// Serialisiert Init/Destroy, damit React StrictMode nie konkurrierend globale Pools leert.
-let lifecycleTail: Promise<void> = Promise.resolve();
-
 const LOCATION_STYLE: Readonly<
   Record<LocationId, { readonly roof: number; readonly accent: number }>
 > = {
@@ -62,16 +64,25 @@ const LOCATION_STYLE: Readonly<
   bank: { roof: NOIR_INT.amberDeep, accent: NOIR_INT.brassLight },
 };
 
+function clearLayer(layer: Container): void {
+  const children = layer.removeChildren();
+  for (const child of children) {
+    child.destroy({ children: true });
+  }
+}
+
 function drawBackdrop(layer: Container, seed: number): void {
   const rng = createRng(seed + 77);
   const bg = new Graphics();
 
-  // Dunkle Skyline-Blöcke links & rechts neben dem 18×14-Kernblock
   bg.rect(0, 0, CANVAS_WIDTH, CANVAS_HEIGHT).fill(NOIR_INT.voidBlack);
 
   const sideStrips = [
     { startX: 0, width: MAP_OFFSET_X - 4 },
-    { startX: MAP_OFFSET_X + MAP_PIXEL_WIDTH + 4, width: CANVAS_WIDTH - (MAP_OFFSET_X + MAP_PIXEL_WIDTH + 4) },
+    {
+      startX: MAP_OFFSET_X + MAP_PIXEL_WIDTH + 4,
+      width: CANVAS_WIDTH - (MAP_OFFSET_X + MAP_PIXEL_WIDTH + 4),
+    },
   ];
 
   for (const strip of sideStrips) {
@@ -92,7 +103,6 @@ function drawBackdrop(layer: Container, seed: number): void {
     }
   }
 
-  // Subtiler Messing-/Schiefer-Rahmen um den spielbaren 18×14-Block
   bg.rect(
     MAP_OFFSET_X - 2,
     MAP_OFFSET_Y - 2,
@@ -108,36 +118,29 @@ function drawBackdrop(layer: Container, seed: number): void {
 function drawLocationEmblem(g: Graphics, loc: CityLocation, px: number, py: number): void {
   const style = LOCATION_STYLE[loc.id];
 
-  // Gebäudegrundkörper mit oberer Kante & Neonakzent
   g.rect(px + 1, py + 1, TILE_SIZE - 2, TILE_SIZE - 2).fill(style.roof);
   g.rect(px + 1, py + 1, TILE_SIZE - 2, 2).fill(style.accent);
   g.rect(px + 1, py + TILE_SIZE - 3, TILE_SIZE - 2, 2).fill(NOIR_INT.voidBlack);
 
-  // Winzige Pixel-Embleme (keine unscharfen Canvas-Fonts -> null Mixels)
   if (loc.id === 'hideout') {
-    // Schlüssel-/Dach-Marke
     g.rect(px + 7, py + 4, 2, 2).fill(NOIR_INT.brassLight);
     g.rect(px + 5, py + 6, 6, 2).fill(NOIR_INT.hideoutGreen);
     g.rect(px + 6, py + 8, 4, 4).fill(NOIR_INT.nightIndigo);
     g.rect(px + 7, py + 9, 2, 3).fill(NOIR_INT.sodiumGlow);
   } else if (loc.id === 'pub') {
-    // Neon-Schild
     g.rect(px + 4, py + 5, 8, 2).fill(NOIR_INT.sodiumGlow);
     g.rect(px + 5, py + 8, 6, 1).fill(NOIR_INT.chalkWhite);
     g.rect(px + 6, py + 10, 4, 2).fill(NOIR_INT.amberWarm);
   } else if (loc.id === 'weapon_shop') {
-    // Fadenkreuz
     g.rect(px + 7, py + 4, 2, 8).fill(NOIR_INT.sirenRed);
     g.rect(px + 4, py + 7, 8, 2).fill(NOIR_INT.sirenRed);
     g.rect(px + 7, py + 7, 2, 2).fill(NOIR_INT.chalkWhite);
   } else if (loc.id === 'kiosk') {
-    // Markise
     g.rect(px + 3, py + 5, 10, 2).fill(NOIR_INT.neonCyan);
     g.rect(px + 5, py + 5, 2, 2).fill(NOIR_INT.chalkWhite);
     g.rect(px + 9, py + 5, 2, 2).fill(NOIR_INT.chalkWhite);
     g.rect(px + 5, py + 8, 6, 4).fill(NOIR_INT.amberDeep);
   } else if (loc.id === 'bank') {
-    // Säulenfront
     g.rect(px + 3, py + 5, 10, 1).fill(NOIR_INT.brassLight);
     g.rect(px + 4, py + 7, 2, 5).fill(NOIR_INT.paperIvory);
     g.rect(px + 7, py + 7, 2, 5).fill(NOIR_INT.paperIvory);
@@ -171,7 +174,6 @@ function drawCityGrid(layer: Container, grid: CityGrid, seed: number): void {
 
       if (tile === 'main_road') {
         g.rect(px, py, TILE_SIZE, TILE_SIZE).fill(NOIR_INT.asphaltMid);
-        // Fahrbahnmarkierung & feuchte Glanzlinie
         const leftRoad = getTile(grid, { x: x - 1, y }) === 'main_road';
         const rightRoad = getTile(grid, { x: x + 1, y }) === 'main_road';
         const upRoad = getTile(grid, { x, y: y - 1 }) === 'main_road';
@@ -184,7 +186,6 @@ function drawCityGrid(layer: Container, grid: CityGrid, seed: number): void {
           g.rect(px + 7, py + 2, 2, 4).fill(NOIR_INT.slateMid);
           g.rect(px + 7, py + 10, 2, 4).fill(NOIR_INT.slateMid);
         } else {
-          // Kreuzung
           g.rect(px + 2, py + 2, TILE_SIZE - 4, TILE_SIZE - 4).fill(NOIR_INT.asphaltWet);
           g.rect(px + 6, py + 6, 4, 4).fill(NOIR_INT.asphaltMid);
         }
@@ -211,42 +212,133 @@ function drawCityGrid(layer: Container, grid: CityGrid, seed: number): void {
   layer.addChild(g);
 }
 
+function drawRoutePreview(
+  layer: Container,
+  snapshot: HudSnapshot,
+  routePreview: RoutePreview | null,
+): void {
+  clearLayer(layer);
+  if (routePreview === null || !routePreview.reachable || routePreview.tiles.length === 0) {
+    return;
+  }
+
+  const g = new Graphics();
+  const affordable = routePreview.apCost <= snapshot.apRemaining;
+
+  for (let i = 0; i < routePreview.tiles.length; i += 1) {
+    const step = routePreview.tiles[i];
+    if (step === undefined) continue;
+
+    const cx = MAP_OFFSET_X + step.pos.x * TILE_SIZE;
+    const cy = MAP_OFFSET_Y + step.pos.y * TILE_SIZE;
+    const isTarget = i === routePreview.tiles.length - 1;
+
+    const color =
+      !affordable
+        ? NOIR_INT.crimsonAlert
+        : step.danger === 'patrol' || step.danger === 'vision_cone'
+          ? NOIR_INT.sirenRed
+          : step.danger === 'undercover_unknown'
+            ? NOIR_INT.markedAmber
+            : NOIR_INT.hideoutGreen;
+
+    g.rect(cx + 5, cy + 5, 6, 6).fill({ color, alpha: affordable ? 0.55 : 0.45 });
+    g.rect(cx + 6, cy + 6, 4, 4).fill({
+      color: isTarget ? NOIR_INT.chalkWhite : color,
+      alpha: 0.9,
+    });
+
+    if (isTarget) {
+      g.rect(cx + 1, cy + 1, TILE_SIZE - 2, TILE_SIZE - 2).stroke({
+        width: 1,
+        color: affordable ? NOIR_INT.brassLight : NOIR_INT.sirenRed,
+        alignment: 1,
+      });
+    }
+  }
+
+  layer.addChild(g);
+}
+
+function drawOfferMarkers(layer: Container, snapshot: HudSnapshot): Graphics[] {
+  const pulseFrames: Graphics[] = [];
+  const seenLocations = new Set<string>();
+
+  for (const offer of snapshot.activeOffers) {
+    const locId = offer.opportunity.location;
+    if (seenLocations.has(locId)) continue;
+    seenLocations.add(locId);
+
+    const loc = Object.values(snapshot.grid.locations).find((l) => l.id === locId);
+    if (loc === undefined) continue;
+
+    const lx = MAP_OFFSET_X + loc.pos.x * TILE_SIZE;
+    const ly = MAP_OFFSET_Y + loc.pos.y * TILE_SIZE;
+
+    const ring = new Graphics()
+      .rect(lx, ly, TILE_SIZE, TILE_SIZE)
+      .stroke({ width: 1, color: NOIR_INT.sodiumGlow, alignment: 0 });
+    layer.addChild(ring);
+    pulseFrames.push(ring);
+  }
+
+  return pulseFrames;
+}
+
 function drawPoliceAndPlayer(
   layer: Container,
   snapshot: HudSnapshot,
-): SirenPulse[] {
+): { readonly sirenPulses: SirenPulse[]; readonly offerPulses: Graphics[] } {
+  clearLayer(layer);
+
+  const offerPulses = drawOfferMarkers(layer, snapshot);
   const coneGraphics = new Graphics();
   const unitGraphics = new Graphics();
   const glowLayer = new Container();
   const pulses: SirenPulse[] = [];
 
+  if (snapshot.crimeAlert !== null && snapshot.crimeAlert.ticksRemaining > 0) {
+    const ax = MAP_OFFSET_X + snapshot.crimeAlert.pos.x * TILE_SIZE;
+    const ay = MAP_OFFSET_Y + snapshot.crimeAlert.pos.y * TILE_SIZE;
+    coneGraphics
+      .rect(ax, ay, TILE_SIZE, TILE_SIZE)
+      .stroke({ width: 2, color: NOIR_INT.sirenRed, alignment: 0 });
+  }
+
   for (let i = 0; i < snapshot.policeUnits.length; i += 1) {
     const unit: PoliceUnit | undefined = snapshot.policeUnits[i];
     if (unit === undefined) continue;
 
-    if (unit.isRevealed) {
-      const cone = getVisionCone(snapshot.grid, unit, snapshot.heat);
-      for (const tile of cone) {
-        const cx = MAP_OFFSET_X + tile.x * TILE_SIZE;
-        const cy = MAP_OFFSET_Y + tile.y * TILE_SIZE;
-        coneGraphics
-          .rect(cx + 2, cy + 2, TILE_SIZE - 4, TILE_SIZE - 4)
-          .fill({ color: NOIR_INT.sirenRed, alpha: 0.24 });
-        coneGraphics
-          .rect(cx + 2, cy + 2, TILE_SIZE - 4, 1)
-          .fill({ color: NOIR_INT.sirenRed, alpha: 0.45 });
-      }
-    }
-
     const ux = MAP_OFFSET_X + unit.pos.x * TILE_SIZE;
     const uy = MAP_OFFSET_Y + unit.pos.y * TILE_SIZE;
 
-    // Streifenwagen-Silhouette (Pixel-Raster)
+    if (!unit.isRevealed) {
+      // Unenttarnte Zivilstreife: diskreter bernsteinfarbener '?'-Pixelmarker ohne Blaulicht/Kegel.
+      unitGraphics.rect(ux + 3, uy + 3, 10, 10).fill(NOIR_INT.voidBlack);
+      unitGraphics.rect(ux + 4, uy + 4, 8, 8).fill(NOIR_INT.amberDeep);
+      unitGraphics.rect(ux + 6, uy + 5, 4, 1).fill(NOIR_INT.brassLight);
+      unitGraphics.rect(ux + 9, uy + 6, 1, 2).fill(NOIR_INT.brassLight);
+      unitGraphics.rect(ux + 7, uy + 8, 2, 1).fill(NOIR_INT.brassLight);
+      unitGraphics.rect(ux + 7, uy + 10, 2, 1).fill(NOIR_INT.brassLight);
+      continue;
+    }
+
+    const cone = getVisionCone(snapshot.grid, unit, snapshot.heat);
+    for (const tile of cone) {
+      const cx = MAP_OFFSET_X + tile.x * TILE_SIZE;
+      const cy = MAP_OFFSET_Y + tile.y * TILE_SIZE;
+      coneGraphics
+        .rect(cx + 2, cy + 2, TILE_SIZE - 4, TILE_SIZE - 4)
+        .fill({ color: NOIR_INT.sirenRed, alpha: 0.24 });
+      coneGraphics
+        .rect(cx + 2, cy + 2, TILE_SIZE - 4, 1)
+        .fill({ color: NOIR_INT.sirenRed, alpha: 0.45 });
+    }
+
     unitGraphics.rect(ux + 2, uy + 4, 12, 8).fill(NOIR_INT.voidBlack);
     unitGraphics.rect(ux + 3, uy + 5, 10, 6).fill(NOIR_INT.policeDeep);
     unitGraphics.rect(ux + 4, uy + 6, 8, 2).fill(NOIR_INT.rainMist);
 
-    // Dynamische Blaulicht-/Rotlicht-Impulse (nur Alpha-Änderung pro Frame, kein Redraw!)
     const redGlow = new Graphics()
       .rect(ux + 2, uy + 3, 5, 3)
       .fill(NOIR_INT.sirenRed)
@@ -264,21 +356,25 @@ function drawPoliceAndPlayer(
 
   layer.addChild(coneGraphics, unitGraphics, glowLayer);
 
-  // Spielerfigur im Unterschlupf (warmes Natrium-Licht + klare Kreide-Kontur)
+  // Spielerfigur mit klarer dunkler Kontur & kleinem Dach-Pfeil (auch auf dem Unterschlupf erkennbar)
   const px = MAP_OFFSET_X + snapshot.playerPos.x * TILE_SIZE;
   const py = MAP_OFFSET_Y + snapshot.playerPos.y * TILE_SIZE;
   const player = new Graphics()
-    .rect(px + 3, py + 3, 10, 10)
-    .fill({ color: NOIR_INT.sodiumGlow, alpha: 0.28 })
+    .rect(px + 2, py + 2, 12, 12)
+    .fill({ color: NOIR_INT.sodiumGlow, alpha: 0.25 })
+    .rect(px + 4, py + 3, 8, 10)
+    .fill(NOIR_INT.voidBlack)
     .rect(px + 5, py + 4, 6, 8)
     .fill(NOIR_INT.chalkWhite)
     .rect(px + 6, py + 5, 4, 2)
     .fill(NOIR_INT.voidBlack)
     .rect(px + 6, py + 7, 4, 4)
-    .fill(NOIR_INT.sodiumGlow);
+    .fill(NOIR_INT.sodiumGlow)
+    .rect(px + 6, py - 1, 4, 2)
+    .fill(NOIR_INT.chalkWhite);
 
   layer.addChild(player);
-  return pulses;
+  return { sirenPulses: pulses, offerPulses };
 }
 
 function createRainLayer(seed: number): { readonly layer: Container; readonly drops: RainDrop[] } {
@@ -313,7 +409,7 @@ function createRainLayer(seed: number): { readonly layer: Container; readonly dr
 
 export function mountCityStage(
   host: HTMLElement,
-  snapshot: HudSnapshot,
+  initialSnapshot: HudSnapshot,
   options?: CityStageOptions,
 ): CityStageController {
   let destroyed = false;
@@ -321,19 +417,35 @@ export function mountCityStage(
   let tickHandler: ((ticker: Ticker) => void) | null = null;
   let onMove: ((event: FederatedPointerEvent) => void) | null = null;
   let onOut: (() => void) | null = null;
+  let onTap: ((event: FederatedPointerEvent) => void) | null = null;
   let lastHoverKey = '';
 
-  const previousLifecycle = lifecycleTail;
-  let releaseLifecycle!: () => void;
-  lifecycleTail = new Promise<void>((resolve) => {
-    releaseLifecycle = resolve;
-  });
+  let currentSnapshot = initialSnapshot;
+  let currentPreview: RoutePreview | null = null;
+  let previewLayer: Container | null = null;
+  let actorsLayer: Container | null = null;
+  let sirenPulses: SirenPulse[] = [];
+  let offerPulses: Graphics[] = [];
 
-  const initPromise = (async () => {
-    await previousLifecycle;
-    if (destroyed) {
-      return;
+  const syncDynamicLayers = () => {
+    if (previewLayer === null || actorsLayer === null) return;
+    drawRoutePreview(previewLayer, currentSnapshot, currentPreview);
+    const nextActors = drawPoliceAndPlayer(actorsLayer, currentSnapshot);
+    sirenPulses = nextActors.sirenPulses;
+    offerPulses = nextActors.offerPulses;
+  };
+
+  const toGridPos = (globalX: number, globalY: number): GridPos | null => {
+    const gx = Math.floor((globalX - MAP_OFFSET_X) / TILE_SIZE);
+    const gy = Math.floor((globalY - MAP_OFFSET_Y) / TILE_SIZE);
+    if (getTile(currentSnapshot.grid, { x: gx, y: gy }) === undefined) {
+      return null;
     }
+    return { x: gx, y: gy };
+  };
+
+  const initPromise = enqueuePixiLifecycle(async () => {
+    if (destroyed) return;
 
     const nextApp = new Application();
     await nextApp.init({
@@ -358,15 +470,19 @@ export function mountCityStage(
 
     const backdropLayer = new Container();
     backdropLayer.eventMode = 'none';
-    drawBackdrop(backdropLayer, snapshot.seed);
+    drawBackdrop(backdropLayer, currentSnapshot.seed);
 
     const cityLayer = new Container();
     cityLayer.eventMode = 'none';
-    drawCityGrid(cityLayer, snapshot.grid, snapshot.seed);
+    drawCityGrid(cityLayer, currentSnapshot.grid, currentSnapshot.seed);
 
-    const actorsLayer = new Container();
+    previewLayer = new Container();
+    previewLayer.eventMode = 'none';
+
+    actorsLayer = new Container();
     actorsLayer.eventMode = 'none';
-    const sirenPulses = drawPoliceAndPlayer(actorsLayer, snapshot);
+
+    syncDynamicLayers();
 
     const hoverReticle = new Graphics()
       .rect(0, 0, TILE_SIZE, TILE_SIZE)
@@ -374,9 +490,10 @@ export function mountCityStage(
     hoverReticle.visible = false;
     hoverReticle.eventMode = 'none';
 
-    const { layer: rainLayer, drops } = createRainLayer(snapshot.seed);
+    const { layer: rainLayer, drops } = createRainLayer(currentSnapshot.seed);
 
     nextApp.stage.eventMode = 'static';
+    nextApp.stage.cursor = 'pointer';
     nextApp.stage.hitArea = new Rectangle(
       MAP_OFFSET_X,
       MAP_OFFSET_Y,
@@ -387,17 +504,15 @@ export function mountCityStage(
     nextApp.stage.addChild(
       backdropLayer,
       cityLayer,
+      previewLayer,
       actorsLayer,
       hoverReticle,
       rainLayer,
     );
 
     onMove = (event: FederatedPointerEvent) => {
-      const gx = Math.floor((event.global.x - MAP_OFFSET_X) / TILE_SIZE);
-      const gy = Math.floor((event.global.y - MAP_OFFSET_Y) / TILE_SIZE);
-      const tile = getTile(snapshot.grid, { x: gx, y: gy });
-
-      if (tile === undefined) {
+      const pos = toGridPos(event.global.x, event.global.y);
+      if (pos === null) {
         if (lastHoverKey !== '') {
           lastHoverKey = '';
           hoverReticle.visible = false;
@@ -406,19 +521,21 @@ export function mountCityStage(
         return;
       }
 
-      const key = `${gx},${gy}`;
+      const key = `${pos.x},${pos.y}`;
       if (key === lastHoverKey) return;
       lastHoverKey = key;
 
       hoverReticle.position.set(
-        MAP_OFFSET_X + gx * TILE_SIZE,
-        MAP_OFFSET_Y + gy * TILE_SIZE,
+        MAP_OFFSET_X + pos.x * TILE_SIZE,
+        MAP_OFFSET_Y + pos.y * TILE_SIZE,
       );
       hoverReticle.visible = true;
 
-      const loc = getLocationAt(snapshot.grid, { x: gx, y: gy });
+      const tile = getTile(currentSnapshot.grid, pos);
+      if (tile === undefined) return;
+      const loc = getLocationAt(currentSnapshot.grid, pos);
       options?.onTileHover?.({
-        pos: { x: gx, y: gy },
+        pos,
         tile,
         ...(loc !== undefined ? { location: loc } : {}),
       });
@@ -430,8 +547,16 @@ export function mountCityStage(
       options?.onTileHover?.(null);
     };
 
+    onTap = (event: FederatedPointerEvent) => {
+      if (event.button !== 0) return;
+      const pos = toGridPos(event.global.x, event.global.y);
+      if (pos === null) return;
+      options?.onTileClick?.(pos);
+    };
+
     nextApp.stage.on('pointermove', onMove);
     nextApp.stage.on('pointerout', onOut);
+    nextApp.stage.on('pointertap', onTap);
 
     let elapsedSec = 0;
     tickHandler = (ticker: Ticker) => {
@@ -442,6 +567,11 @@ export function mountCityStage(
         const wave = Math.sin(elapsedSec * 7.5 + pulse.phase);
         pulse.red.alpha = wave >= 0 ? 0.95 : 0.2;
         pulse.blue.alpha = wave < 0 ? 0.95 : 0.2;
+      }
+
+      const offerAlpha = 0.4 + Math.sin(elapsedSec * 4.2) * 0.35;
+      for (const ring of offerPulses) {
+        ring.alpha = offerAlpha;
       }
 
       for (const drop of drops) {
@@ -459,36 +589,51 @@ export function mountCityStage(
     };
 
     nextApp.ticker.add(tickHandler);
-  })();
+  });
 
   return {
-    destroy() {
+    update(snapshot: HudSnapshot, routePreview: RoutePreview | null): void {
+      currentSnapshot = snapshot;
+      currentPreview = routePreview;
+      if (!destroyed && app !== null) {
+        syncDynamicLayers();
+      }
+    },
+    destroy(): void {
       if (destroyed) return;
       destroyed = true;
 
-      void initPromise
-        .then(() => {
-          if (app !== null) {
-            if (tickHandler !== null) {
-              app.ticker.remove(tickHandler);
-            }
-            if (onMove !== null) {
-              app.stage.off('pointermove', onMove);
-            }
-            if (onOut !== null) {
-              app.stage.off('pointerout', onOut);
-            }
-            app.destroy(
-              { removeView: true, releaseGlobalResources: true },
-              { children: true },
-            );
-            app = null;
+      void enqueuePixiLifecycle(async () => {
+        await initPromise;
+        if (app !== null) {
+          if (tickHandler !== null) {
+            app.ticker.remove(tickHandler);
+            tickHandler = null;
           }
-          host.replaceChildren();
-        })
-        .finally(() => {
-          releaseLifecycle();
-        });
+          if (onMove !== null) {
+            app.stage.off('pointermove', onMove);
+            onMove = null;
+          }
+          if (onOut !== null) {
+            app.stage.off('pointerout', onOut);
+            onOut = null;
+          }
+          if (onTap !== null) {
+            app.stage.off('pointertap', onTap);
+            onTap = null;
+          }
+          app.destroy(
+            { removeView: true, releaseGlobalResources: true },
+            { children: true },
+          );
+          app = null;
+          previewLayer = null;
+          actorsLayer = null;
+          sirenPulses = [];
+          offerPulses = [];
+        }
+        host.replaceChildren();
+      });
     },
   };
 }
