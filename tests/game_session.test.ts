@@ -1,10 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
+  computeLaunderedPayout,
+  computeMarkedCashSpendHeat,
+  FAKE_PASS_MAX_DURABILITY,
+  getFakePassPurchaseCost,
+} from '../src/engine/balance.ts';
+import {
   advanceSessionMovementStep,
   applySessionMinigameResult,
+  applySessionPayment,
+  buyFakePassAtDudsDave,
   createGameSession,
   endSessionDay,
   getActiveOffers,
+  launderMarkedCashAtDudsDave,
   previewSessionRoute,
   resolveSessionCheckpoint,
   startSessionOpportunity,
@@ -294,5 +303,69 @@ describe('headless game session controller', () => {
     expect(survived.phase).toBe('game_over');
     expect(survived.endReason).toBe('day_limit');
     expect(survived.patrol.heat).toBe(65);
+  });
+
+  it('never falls back silently to marked cash and enforces opt-in heat penalty', () => {
+    const base = createGameSession(1993, { startingCash: 100 });
+    const withMarked = { ...base, markedCash: 2000 };
+
+    const cleanBlocked = applySessionPayment(withMarked, 400, 'clean');
+    expect(cleanBlocked.ok).toBe(false);
+    expect(cleanBlocked.markedCash).toBe(2000);
+    expect(cleanBlocked.heatDelta).toBe(0);
+
+    const markedOk = applySessionPayment(withMarked, 400, 'marked');
+    expect(markedOk.ok).toBe(true);
+    expect(markedOk.markedCash).toBe(1600);
+    expect(markedOk.heatDelta).toBe(computeMarkedCashSpendHeat(400));
+    expect(markedOk.patrol.heat).toBe(base.patrol.heat + markedOk.heatDelta);
+  });
+
+  it('launders marked cash and sells fake passes at Duds-Dave with raid check on marked spend', () => {
+    const base = createGameSession(1993, { startingCash: 200 });
+    const elsewhere = launderMarkedCashAtDudsDave({ ...base, markedCash: 1000 });
+    expect(elsewhere.markedCash).toBe(1000);
+
+    const atDave = {
+      ...base,
+      markedCash: 1000,
+      patrol: {
+        ...base.patrol,
+        pos: DEFAULT_CITY_GRID.locations.duds_dave.pos,
+        fakePassDurability: 0,
+      },
+    };
+
+    const badAmount = launderMarkedCashAtDudsDave(atDave, 1200);
+    expect(badAmount.markedCash).toBe(1000);
+
+    const { cleanPayout, fee } = computeLaunderedPayout(500);
+    expect(cleanPayout + fee).toBe(500);
+    const washed = launderMarkedCashAtDudsDave(atDave, 500);
+    expect(washed.markedCash).toBe(500);
+    expect(washed.patrol.cash).toBe(200 + cleanPayout);
+    expect(washed.patrol.heat).toBe(0);
+
+    const passCost = getFakePassPurchaseCost(0);
+    expect(buyFakePassAtDudsDave(washed, 'clean').patrol.fakePassDurability).toBe(
+      FAKE_PASS_MAX_DURABILITY,
+    );
+
+    // Mit markiertem Geld zahlen bei hohem Heat kostet mehr und löst Großrazzia aus
+    const hotPassCost = getFakePassPurchaseCost(96);
+    const hotAtDave = {
+      ...atDave,
+      markedCash: hotPassCost,
+      patrol: { ...atDave.patrol, cash: 0, heat: 96 },
+    };
+    const raidPass = buyFakePassAtDudsDave(hotAtDave, 'marked');
+    expect(raidPass.phase).toBe('minigame');
+    expect(raidPass.activeMinigame?.purpose).toBe('raid');
+    expect(raidPass.markedCash).toBe(0);
+    expect(raidPass.patrol.fakePassDurability).toBe(FAKE_PASS_MAX_DURABILITY);
+
+    expect(buyFakePassAtDudsDave({ ...hotAtDave, markedCash: passCost }, 'marked').phase).toBe(
+      'planning',
+    );
   });
 });

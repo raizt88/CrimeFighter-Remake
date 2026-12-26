@@ -14,11 +14,18 @@ export const HEAT_QUIET_DAY_EXTRA_DECAY = 6;
 export const HEAT_MIN = 0;
 export const HEAT_MAX = 100;
 export const FAKE_PASS_MAX_HEAT = 60;
+export const FAKE_PASS_MAX_DURABILITY = 2;
 export const RAID_TRIGGER_HEAT = 100;
 export const RAID_POST_ESCAPE_HEAT = 65;
 export const RAID_BUSTED_HEAT = 45;
 export const INSPECTION_COOLDOWN_STEPS = 3;
 export const POST_COUP_ALERT_TICKS = 12;
+
+export const DUDS_DAVE_LAUNDER_CUT = 0.25;
+export const DUDS_DAVE_FAKE_PASS_BASE_COST = 450;
+export const MARKED_CASH_HEAT_BASE = 6;
+export const MARKED_CASH_HEAT_PER_500 = 2;
+export const MARKED_CASH_HEAT_MAX = 22;
 
 export type TileType = 'building' | 'main_road' | 'alley' | 'location';
 export type TransportMode = 'on_foot' | 'sports_car';
@@ -194,4 +201,33 @@ export function getBribeCost(heat: number, isUndercover: boolean): number {
   const normalized = clampHeat(heat);
   const undercoverPremium = isUndercover ? 200 : 0;
   return Math.round(profile.bribeBaseCost + normalized * 6 + undercoverPremium);
+}
+
+export function computeMarkedCashSpendHeat(amount: number): number {
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new RangeError(`Invalid marked cash amount: ${String(amount)}.`);
+  }
+  if (amount === 0) return 0;
+  const raw =
+    MARKED_CASH_HEAT_BASE +
+    Math.floor(amount / 500) * MARKED_CASH_HEAT_PER_500;
+  return Math.round(clamp(raw, MARKED_CASH_HEAT_BASE, MARKED_CASH_HEAT_MAX));
+}
+
+export function computeLaunderedPayout(markedAmount: number): {
+  readonly cleanPayout: number;
+  readonly fee: number;
+} {
+  if (!Number.isInteger(markedAmount) || markedAmount < 0) {
+    throw new RangeError(`Invalid marked amount to launder: ${String(markedAmount)}.`);
+  }
+  const fee = Math.ceil(markedAmount * DUDS_DAVE_LAUNDER_CUT);
+  return {
+    cleanPayout: markedAmount - fee,
+    fee,
+  };
+}
+
+export function getFakePassPurchaseCost(heat: number): number {
+  return Math.round(DUDS_DAVE_FAKE_PASS_BASE_COST + clampHeat(heat) * 5);
 }

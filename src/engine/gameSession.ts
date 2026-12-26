@@ -10,7 +10,11 @@ import {
 } from '../data/opportunity.schema.ts';
 import {
   applyHeatDelta,
+  computeLaunderedPayout,
+  computeMarkedCashSpendHeat,
   DAILY_AP_BASE,
+  FAKE_PASS_MAX_DURABILITY,
+  getFakePassPurchaseCost,
   RAID_TRIGGER_HEAT,
   type TransportMode,
 } from './balance.ts';
@@ -48,7 +52,9 @@ import { createRng, type SeededRng } from './rng.ts';
 export const GAME_SESSION_SCHEMA_VERSION = 1;
 export const DEFAULT_MAX_DAYS = 14;
 export const DEFAULT_STARTING_CASH = 600;
-export const DEFAULT_FAKE_PASS_DURABILITY = 2;
+export const DEFAULT_FAKE_PASS_DURABILITY = FAKE_PASS_MAX_DURABILITY;
+
+export type PaymentSource = 'clean' | 'marked';
 
 export type GamePhase =
   | 'planning'
@@ -203,6 +209,197 @@ export function createGameSession(
     lastNotice: 'Ziel auf der Karte anklicken oder Tipp vom Schwarzen Brett wählen.',
     endReason: null,
   };
+}
+
+export interface PaymentResult {
+  readonly ok: boolean;
+  readonly patrol: PatrolStepState;
+  readonly markedCash: number;
+  readonly heatDelta: number;
+  readonly raidTriggered: boolean;
+  readonly reason?: string;
+}
+
+/**
+ * Verbucht Kosten strikt nach gewählter Zahlungsquelle.
+ * Markiertes Geld wird NIEMALS stillschweigend genutzt — nur per explizitem Opt-in ('marked').
+ */
+export function applySessionPayment(
+  session: Pick<GameSessionState, 'patrol' | 'markedCash'>,
+  cost: number,
+  paymentSource: PaymentSource,
+): PaymentResult {
+  if (!Number.isInteger(cost) || cost < 0) {
+    throw new RangeError(`Invalid payment cost: ${String(cost)}.`);
+  }
+
+  if (paymentSource === 'clean') {
+    if (session.patrol.cash < cost) {
+      return {
+        ok: false,
+        patrol: session.patrol,
+        markedCash: session.markedCash,
+        heatDelta: 0,
+        raidTriggered: false,
+        reason: `Zu wenig sauberes Bargeld (${cost.toLocaleString('de-DE')} € nötig).`,
+      };
+    }
+    return {
+      ok: true,
+      patrol: {
+        ...session.patrol,
+        cash: session.patrol.cash - cost,
+      },
+      markedCash: session.markedCash,
+      heatDelta: 0,
+      raidTriggered: false,
+    };
+  }
+
+  if (session.markedCash < cost) {
+    return {
+      ok: false,
+      patrol: session.patrol,
+      markedCash: session.markedCash,
+      heatDelta: 0,
+      raidTriggered: false,
+      reason: `Zu wenig markiertes Geld (${cost.toLocaleString('de-DE')} € nötig).`,
+    };
+  }
+
+  const heatDelta = computeMarkedCashSpendHeat(cost);
+  const heatRes = applyHeatDelta(session.patrol.heat, heatDelta);
+  return {
+    ok: true,
+    patrol: {
+      ...session.patrol,
+      heat: heatRes.heat,
+    },
+    markedCash: session.markedCash - cost,
+    heatDelta,
+    raidTriggered: heatRes.raidTriggered,
+  };
+}
+
+function finalizePurchaseWithOptionalRaid(
+  session: GameSessionState,
+  nextPatrol: PatrolStepState,
+  nextMarkedCash: number,
+  raidTriggered: boolean,
+  notice: string,
+): GameSessionState {
+  if (!raidTriggered) {
+    return {
+      ...session,
+      patrol: nextPatrol,
+      markedCash: nextMarkedCash,
+      lastNotice: notice,
+    };
+  }
+
+  const rng = createRng(session.rngState);
+  const chaseSession = buildPoliceChaseSession(
+    nextPatrol,
+    rng,
+    'raid',
+    nextPatrol.pos,
+  );
+  return {
+    ...session,
+    rngState: rng.getState(),
+    patrol: nextPatrol,
+    markedCash: nextMarkedCash,
+    pendingPath: [],
+    phase: 'minigame',
+    activeMinigame: chaseSession,
+    lastNotice: `${notice} — GROSSRAZZIA! Markierte Scheine aufgeflogen!`,
+  };
+}
+
+export function launderMarkedCashAtDudsDave(
+  session: GameSessionState,
+  amount?: number,
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.duds_dave.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Geldwäsche nur vor Ort bei Duds-Dave möglich.',
+    };
+  }
+  if (session.markedCash <= 0) {
+    return {
+      ...session,
+      lastNotice: 'Kein markiertes Geld zum Waschen vorhanden.',
+    };
+  }
+
+  const targetAmount = amount ?? session.markedCash;
+  if (
+    !Number.isInteger(targetAmount) ||
+    targetAmount <= 0 ||
+    targetAmount > session.markedCash
+  ) {
+    return {
+      ...session,
+      lastNotice: 'Ungültiger Betrag für die Geldwäsche.',
+    };
+  }
+
+  const { cleanPayout, fee } = computeLaunderedPayout(targetAmount);
+  return {
+    ...session,
+    markedCash: session.markedCash - targetAmount,
+    patrol: {
+      ...session.patrol,
+      cash: session.patrol.cash + cleanPayout,
+    },
+    lastNotice: `Duds-Dave wäscht ${targetAmount.toLocaleString('de-DE')} € → +${cleanPayout.toLocaleString('de-DE')} € sauber (Abschlag ${fee.toLocaleString('de-DE')} €).`,
+  };
+}
+
+export function buyFakePassAtDudsDave(
+  session: GameSessionState,
+  paymentSource: PaymentSource = 'clean',
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.duds_dave.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Falsche Pässe gibt es nur vor Ort bei Duds-Dave.',
+    };
+  }
+  if (session.patrol.fakePassDurability >= FAKE_PASS_MAX_DURABILITY) {
+    return {
+      ...session,
+      lastNotice: `Dein falscher Pass hat noch volle ${FAKE_PASS_MAX_DURABILITY} Nutzungen.`,
+    };
+  }
+
+  const cost = getFakePassPurchaseCost(session.patrol.heat);
+  const payment = applySessionPayment(session, cost, paymentSource);
+  if (!payment.ok) {
+    return {
+      ...session,
+      lastNotice: payment.reason ?? 'Zahlung fehlgeschlagen.',
+    };
+  }
+
+  const nextPatrol: PatrolStepState = {
+    ...payment.patrol,
+    fakePassDurability: FAKE_PASS_MAX_DURABILITY,
+  };
+  const suffix =
+    paymentSource === 'marked'
+      ? ` (markiert gezahlt, Heat +${payment.heatDelta})`
+      : '';
+  return finalizePurchaseWithOptionalRaid(
+    session,
+    nextPatrol,
+    payment.markedCash,
+    payment.raidTriggered,
+    `Neuer falscher Pass (${FAKE_PASS_MAX_DURABILITY}×) für ${cost.toLocaleString('de-DE')} €${suffix}.`,
+  );
 }
 
 export function getActiveOffers(

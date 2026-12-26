@@ -1,11 +1,20 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  computeLaunderedPayout,
+  computeMarkedCashSpendHeat,
+  DUDS_DAVE_LAUNDER_CUT,
+  FAKE_PASS_MAX_DURABILITY,
+  getFakePassPurchaseCost,
+} from '../engine/balance.ts';
+import {
   advanceSessionMovementStep,
   applySessionMinigameResult,
+  buyFakePassAtDudsDave,
   cancelSessionRoute,
   createGameSession,
   endSessionDay,
   getOffersAtPos,
+  launderMarkedCashAtDudsDave,
   previewSessionRoute,
   resolveSessionCheckpoint,
   startSessionOpportunity,
@@ -58,6 +67,14 @@ export function App() {
     session.patrol.pos,
     session.grid.locations.hideout.pos,
   );
+  const isAtDudsDave = samePos(
+    session.patrol.pos,
+    session.grid.locations.duds_dave.pos,
+  );
+  const fakePassCost = getFakePassPurchaseCost(snapshot.heat);
+  const fakePassMarkedHeat = computeMarkedCashSpendHeat(fakePassCost);
+  const launderAll = computeLaunderedPayout(snapshot.markedCash);
+  const launder500 = computeLaunderedPayout(Math.min(500, snapshot.markedCash));
 
   // Automatisches Feld-für-Feld-Ziehen während der Bewegung (stoppt sofort bei Polizei-Interrupt)
   useEffect(() => {
@@ -307,6 +324,97 @@ export function App() {
                 ))}
               </div>
             )}
+
+            {isAtDudsDave && session.phase === 'planning' && (
+              <div className="mb-2 space-y-2 border border-noir-marked bg-noir-void p-2 font-dossier text-[11px]">
+                <div className="font-bold tracking-wider text-noir-marked uppercase">
+                  Duds-Dave · Fälscher
+                </div>
+                <div className="space-y-1">
+                  <button
+                    type="button"
+                    disabled={snapshot.markedCash <= 0}
+                    onClick={() =>
+                      setSession((prev) => launderMarkedCashAtDudsDave(prev))
+                    }
+                    className="w-full border border-noir-money bg-noir-teal-shadow px-2 py-1 text-left text-noir-chalk hover:bg-noir-hideout disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    Alles waschen (−{Math.round(DUDS_DAVE_LAUNDER_CUT * 100)} %):{' '}
+                    +{launderAll.cleanPayout.toLocaleString('de-DE')} € sauber
+                  </button>
+                  {snapshot.markedCash >= 500 && (
+                    <button
+                      type="button"
+                      onClick={() =>
+                        setSession((prev) =>
+                          launderMarkedCashAtDudsDave(prev, 500),
+                        )
+                      }
+                      className="w-full border border-noir-curb bg-noir-indigo px-2 py-1 text-left text-noir-ivory hover:border-noir-money"
+                    >
+                      500 € waschen: +{launder500.cleanPayout.toLocaleString('de-DE')} € sauber
+                    </button>
+                  )}
+                </div>
+
+                <div className="space-y-1 border-t border-noir-slate pt-1.5">
+                  <div className="text-[10px] text-noir-fog">
+                    Falscher Pass ({FAKE_PASS_MAX_DURABILITY}×) ·{' '}
+                    {fakePassCost.toLocaleString('de-DE')} €
+                  </div>
+                  <button
+                    type="button"
+                    disabled={
+                      snapshot.fakePassDurability >= FAKE_PASS_MAX_DURABILITY ||
+                      snapshot.cash < fakePassCost
+                    }
+                    onClick={() =>
+                      setSession((prev) =>
+                        buyFakePassAtDudsDave(prev, 'clean'),
+                      )
+                    }
+                    className="w-full border border-noir-brass bg-noir-amber-deep px-2 py-1 text-left text-noir-chalk hover:bg-noir-amber disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    Pass kaufen (sauber)
+                  </button>
+                  <button
+                    type="button"
+                    disabled={
+                      snapshot.fakePassDurability >= FAKE_PASS_MAX_DURABILITY ||
+                      snapshot.markedCash < fakePassCost
+                    }
+                    onClick={() =>
+                      setSession((prev) =>
+                        buyFakePassAtDudsDave(prev, 'marked'),
+                      )
+                    }
+                    className="w-full border border-noir-marked bg-noir-crimson-dark px-2 py-1 text-left text-noir-chalk hover:bg-noir-crimson disabled:cursor-not-allowed disabled:opacity-45"
+                  >
+                    Pass markiert zahlen (+{fakePassMarkedHeat} Heat!)
+                  </button>
+                </div>
+              </div>
+            )}
+
+            {!isAtDudsDave &&
+              snapshot.markedCash > 0 &&
+              (session.phase === 'planning' || session.phase === 'moving') && (
+                <button
+                  type="button"
+                  onClick={() =>
+                    setSession((prev) =>
+                      startSessionRoute(
+                        prev,
+                        prev.grid.locations.duds_dave.pos,
+                        avoidVisibleDanger,
+                      ),
+                    )
+                  }
+                  className="mb-2 w-full border border-noir-marked/70 bg-noir-void px-2 py-1 text-left font-dossier text-[11px] text-noir-marked hover:border-noir-marked"
+                >
+                  Markiertes Geld waschen → Duds-Dave
+                </button>
+              )}
 
             <label className="mb-2 flex cursor-pointer items-center gap-2 font-dossier text-[11px] text-noir-paper">
               <input
