@@ -1,6 +1,13 @@
 import { GRID_HEIGHT, GRID_WIDTH, type TileType } from './balance.ts';
 
-export type LocationId = 'hideout' | 'pub' | 'weapon_shop' | 'bank' | 'kiosk';
+export type LocationId =
+  | 'hideout'
+  | 'pub'
+  | 'weapon_shop'
+  | 'bank'
+  | 'kiosk'
+  | 'dog_park'
+  | 'duds_dave';
 
 export interface GridPos {
   readonly x: number;
@@ -28,11 +35,11 @@ const DEFAULT_LAYOUT_ROWS: readonly string[] = [
   '#R#a##R#a##R##a#R#',
   '#R#aaaRaaaaRaaa#R#',
   '#R##a#R##a#R#a##R#',
-  '#R#aP#R##a#R#a##R#',
+  '#R#aP#R##a#R#aD#R#',
   '#RRRRRRRRRRRRRRRR#',
   '#R#a##R##a#R#a##R#',
   '#R#aaaRaaaaRaaa#R#',
-  '#R##a#R##a#R#W##R#',
+  '#R##a#R#Fa#R#W##R#',
   '#RRRRRRRRRRRRRRRR#',
   '##Haa#############',
   '##################',
@@ -64,7 +71,27 @@ const LOCATION_META: Readonly<Record<string, Omit<CityLocation, 'pos'>>> = {
     name: 'Zentralbank',
     description: 'Hochsicherheits-Ziel mit dickem Tresor und viel Hitze.',
   },
+  D: {
+    id: 'dog_park',
+    name: 'Edel-Hundepark',
+    description: 'Gepflegte Parkanlage für preisgekrönte Show-Pudel.',
+  },
+  F: {
+    id: 'duds_dave',
+    name: 'Duds-Dave',
+    description: 'Fälscher im Hinterhof: Geldwäsche und falsche Pässe.',
+  },
 };
+
+export function resolveLocationById(
+  grid: CityGrid,
+  locationId: string,
+): CityLocation | undefined {
+  if (!Object.hasOwn(grid.locations, locationId)) {
+    return undefined;
+  }
+  return grid.locations[locationId as LocationId];
+}
 
 export function posKey(pos: GridPos): string {
   return `${pos.x},${pos.y}`;
@@ -154,10 +181,12 @@ export function buildGridFromAscii(rows: readonly string[] = DEFAULT_LAYOUT_ROWS
     'weapon_shop',
     'kiosk',
     'bank',
+    'dog_park',
+    'duds_dave',
   ];
   for (const id of requiredIds) {
     if (foundLocations[id] === undefined) {
-      throw new Error(`Missing required v0.1 location "${id}" in grid.`);
+      throw new Error(`Missing required location "${id}" in grid.`);
     }
   }
 

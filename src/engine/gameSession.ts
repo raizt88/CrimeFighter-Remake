@@ -16,10 +16,10 @@ import {
 } from './balance.ts';
 import {
   DEFAULT_CITY_GRID,
+  resolveLocationById,
   samePos,
   type CityGrid,
   type GridPos,
-  type LocationId,
 } from './grid.ts';
 import {
   advanceOpportunityDay,
@@ -142,18 +142,6 @@ function buildPoliceChaseSession(
       : {}),
     context: buildBaseContext(patrol, rng, difficulty),
   };
-}
-
-export function resolveLocationById(
-  grid: CityGrid,
-  locationId: string,
-): CityGrid['locations'][LocationId] | undefined {
-  if (locationId === 'hideout') return grid.locations.hideout;
-  if (locationId === 'pub') return grid.locations.pub;
-  if (locationId === 'weapon_shop') return grid.locations.weapon_shop;
-  if (locationId === 'bank') return grid.locations.bank;
-  if (locationId === 'kiosk') return grid.locations.kiosk;
-  return undefined;
 }
 
 export function createGameSession(

@@ -6,9 +6,9 @@ import {
 } from './balance.ts';
 import {
   DEFAULT_CITY_GRID,
+  resolveLocationById,
   samePos,
   type CityGrid,
-  type LocationId,
 } from './grid.ts';
 import {
   createOpportunityBoard,
@@ -46,18 +46,6 @@ export interface RunSimulationSummary {
   readonly interruptsEncountered: number;
   readonly raidsTriggered: number;
   readonly nightRetreats: number;
-}
-
-function resolveLocation(
-  grid: CityGrid,
-  locationId: string,
-): CityGrid['locations'][LocationId] | undefined {
-  if (locationId === 'hideout') return grid.locations.hideout;
-  if (locationId === 'pub') return grid.locations.pub;
-  if (locationId === 'weapon_shop') return grid.locations.weapon_shop;
-  if (locationId === 'bank') return grid.locations.bank;
-  if (locationId === 'kiosk') return grid.locations.kiosk;
-  return undefined;
 }
 
 function walkPathWithCheckpoints(
@@ -180,7 +168,7 @@ export function simulateHeadlessRun(
     const chosenOffer = offers[0];
 
     if (chosenOffer !== undefined) {
-      const targetLoc = resolveLocation(grid, chosenOffer.opportunity.location);
+      const targetLoc = resolveLocationById(grid, chosenOffer.opportunity.location);
 
       if (targetLoc !== undefined) {
         const preview = computeRoutePreview(grid, patrolState.pos, targetLoc.pos, {

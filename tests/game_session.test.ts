@@ -6,12 +6,15 @@ import {
   endSessionDay,
   getActiveOffers,
   previewSessionRoute,
-  resolveLocationById,
   resolveSessionCheckpoint,
   startSessionOpportunity,
   startSessionRoute,
 } from '../src/engine/gameSession.ts';
-import { DEFAULT_CITY_GRID, samePos } from '../src/engine/grid.ts';
+import {
+  DEFAULT_CITY_GRID,
+  resolveLocationById,
+  samePos,
+} from '../src/engine/grid.ts';
 import type { PoliceUnit } from '../src/engine/police.ts';
 
 describe('headless game session controller', () => {

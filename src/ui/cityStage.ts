@@ -62,6 +62,8 @@ const LOCATION_STYLE: Readonly<
   weapon_shop: { roof: NOIR_INT.crimsonDark, accent: NOIR_INT.sirenRed },
   kiosk: { roof: NOIR_INT.policeDeep, accent: NOIR_INT.neonCyan },
   bank: { roof: NOIR_INT.amberDeep, accent: NOIR_INT.brassLight },
+  dog_park: { roof: NOIR_INT.tealShadow, accent: NOIR_INT.moneyGreen },
+  duds_dave: { roof: NOIR_INT.amberDeep, accent: NOIR_INT.markedAmber },
 };
 
 function clearLayer(layer: Container): void {
@@ -145,6 +147,16 @@ function drawLocationEmblem(g: Graphics, loc: CityLocation, px: number, py: numb
     g.rect(px + 4, py + 7, 2, 5).fill(NOIR_INT.paperIvory);
     g.rect(px + 7, py + 7, 2, 5).fill(NOIR_INT.paperIvory);
     g.rect(px + 10, py + 7, 2, 5).fill(NOIR_INT.paperIvory);
+  } else if (loc.id === 'dog_park') {
+    g.rect(px + 3, py + 5, 10, 7).fill(NOIR_INT.hideoutGreen);
+    g.rect(px + 5, py + 7, 2, 2).fill(NOIR_INT.chalkWhite);
+    g.rect(px + 6, py + 9, 4, 2).fill(NOIR_INT.chalkWhite);
+    g.rect(px + 9, py + 6, 2, 2).fill(NOIR_INT.paperIvory);
+  } else if (loc.id === 'duds_dave') {
+    g.rect(px + 4, py + 5, 8, 7).fill(NOIR_INT.paperMuted);
+    g.rect(px + 5, py + 6, 6, 2).fill(NOIR_INT.markedAmber);
+    g.rect(px + 5, py + 9, 3, 2).fill(NOIR_INT.moneyGreen);
+    g.rect(px + 9, py + 9, 2, 2).fill(NOIR_INT.crimsonAlert);
   }
 }
 

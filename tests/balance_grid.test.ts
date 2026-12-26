@@ -22,7 +22,7 @@ import {
 import { computeRoutePreview } from '../src/engine/pathfinding.ts';
 
 describe('18x14 city grid & connectivity', () => {
-  it('builds a valid 18x14 grid with all 5 v0.1 locations', () => {
+  it('builds a valid 18x14 grid with all 7 v0.2 locations', () => {
     expect(DEFAULT_CITY_GRID.width).toBe(GRID_WIDTH);
     expect(DEFAULT_CITY_GRID.height).toBe(GRID_HEIGHT);
     expect(DEFAULT_CITY_GRID.tiles.length).toBe(14);
@@ -36,6 +36,8 @@ describe('18x14 city grid & connectivity', () => {
       'weapon_shop',
       'kiosk',
       'bank',
+      'dog_park',
+      'duds_dave',
     ];
     for (const id of ids) {
       expect(DEFAULT_CITY_GRID.locations[id].id).toBe(id);
@@ -45,9 +47,16 @@ describe('18x14 city grid & connectivity', () => {
     expect(getTilesOfType(DEFAULT_CITY_GRID, 'alley').length).toBeGreaterThan(15);
   });
 
-  it('connects hideout to every v0.1 location both on foot and by sports car', () => {
+  it('connects hideout to every location both on foot and by sports car', () => {
     const start = DEFAULT_CITY_GRID.locations.hideout.pos;
-    const targets: readonly LocationId[] = ['pub', 'weapon_shop', 'kiosk', 'bank'];
+    const targets: readonly LocationId[] = [
+      'pub',
+      'weapon_shop',
+      'kiosk',
+      'bank',
+      'dog_park',
+      'duds_dave',
+    ];
 
     for (const id of targets) {
       const targetPos = DEFAULT_CITY_GRID.locations[id].pos;

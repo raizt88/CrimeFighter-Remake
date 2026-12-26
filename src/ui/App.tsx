@@ -7,12 +7,11 @@ import {
   endSessionDay,
   getOffersAtPos,
   previewSessionRoute,
-  resolveLocationById,
   resolveSessionCheckpoint,
   startSessionOpportunity,
   startSessionRoute,
 } from '../engine/gameSession.ts';
-import { samePos, type GridPos } from '../engine/grid.ts';
+import { resolveLocationById, samePos, type GridPos } from '../engine/grid.ts';
 import { MinigameHost } from './components/MinigameHost.tsx';
 import { NoirCanvas } from './components/NoirCanvas.tsx';
 import { PoliceInterruptModal } from './components/PoliceInterruptModal.tsx';
@@ -35,6 +34,8 @@ const LEGEND_ITEMS = [
   { label: 'Waffenladen', color: NOIR_HEX.crimsonAlert },
   { label: 'Nacht-Kiosk', color: NOIR_HEX.neonCyan },
   { label: 'Zentralbank', color: NOIR_HEX.brassLight },
+  { label: 'Edel-Hundepark', color: NOIR_HEX.moneyGreen },
+  { label: 'Duds-Dave (Fälscher)', color: NOIR_HEX.markedAmber },
   { label: 'Streife / Sichtkegel', color: NOIR_HEX.sirenRed },
   { label: 'Zivilstreife (?)', color: NOIR_HEX.markedAmber },
 ] as const;
