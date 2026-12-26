@@ -3,19 +3,22 @@ import type {
   MinigameContext,
   MinigameResult,
 } from '../contracts/minigame.ts';
-import { OPPORTUNITY_CATALOG } from '../data/catalog.ts';
+import { OPPORTUNITY_CATALOG, isVersionUnlocked } from '../data/catalog.ts';
 import {
   minigameResultSchema,
   type Opportunity,
 } from '../data/opportunity.schema.ts';
 import {
   applyHeatDelta,
+  BIO_STEAK_COST,
   computeLaunderedPayout,
   computeMarkedCashSpendHeat,
   DAILY_AP_BASE,
   FAKE_PASS_MAX_DURABILITY,
   getFakePassPurchaseCost,
+  POLICE_SCANNER_COST,
   RAID_TRIGGER_HEAT,
+  TREAT_POUCH_COST,
   VIP_DOG_BARKING_HEAT,
   type TransportMode,
 } from './balance.ts';
@@ -30,8 +33,11 @@ import {
   advanceOpportunityDay,
   createOpportunityBoard,
   getActiveOpportunityDetails,
+  getTipCost,
   markOpportunityCompleted,
+  requestCustomTip,
   resolveOpportunityOutcome,
+  setBoardMode,
   type ActiveOffer,
   type BoardMode,
   type OpportunityBoardState,
@@ -560,6 +566,213 @@ export function feedVipDog(session: GameSessionState): GameSessionState {
     vipDog: { ...session.vipDog, fedToday: true },
     lastNotice: 'Bio-Steak verfüttert — der Pudel schweigt bis morgen.',
   };
+}
+
+export function toggleSessionBoardMode(
+  session: GameSessionState,
+  mode: BoardMode,
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.pub.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Modus-Wechsel am Schwarzen Brett nur im Pub möglich.',
+    };
+  }
+  if (session.board.mode === mode) return session;
+  const rng = createRng(session.rngState);
+  const nextBoard = setBoardMode(session.board, OPPORTUNITY_CATALOG, mode, rng);
+  return {
+    ...session,
+    rngState: rng.getState(),
+    board: nextBoard,
+    lastNotice:
+      mode === 'free'
+        ? 'Schwarzes Brett auf „Freie Karte“ umgestellt.'
+        : 'Schwarzes Brett auf „Dynamische Stadt“ umgestellt.',
+  };
+}
+
+export function getAvailableCustomTips(
+  session: GameSessionState,
+): readonly Opportunity[] {
+  const activeIds = new Set(session.board.activeOffers.map((o) => o.opportunityId));
+  return OPPORTUNITY_CATALOG.filter(
+    (op) =>
+      isVersionUnlocked(op.minVersion, session.board.activeVersion) &&
+      !activeIds.has(op.id),
+  );
+}
+
+export function buyCustomTipAtPub(
+  session: GameSessionState,
+  opportunityId: string,
+  paymentSource: PaymentSource = 'clean',
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.pub.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Wunsch-Tipps gibt es nur vor Ort im Pub.',
+    };
+  }
+
+  const target = getAvailableCustomTips(session).find((op) => op.id === opportunityId);
+  if (target === undefined) {
+    return {
+      ...session,
+      lastNotice: 'Dieser Tipp ist bereits aktiv oder nicht verfügbar.',
+    };
+  }
+
+  const cost = getTipCost(target);
+  const payment = applySessionPayment(session, cost, paymentSource);
+  if (!payment.ok) {
+    return {
+      ...session,
+      lastNotice: payment.reason ?? 'Zahlung fehlgeschlagen.',
+    };
+  }
+
+  const tipRes = requestCustomTip(
+    session.board,
+    OPPORTUNITY_CATALOG,
+    target.id,
+    cost,
+  );
+  const suffix =
+    paymentSource === 'marked'
+      ? ` (markiert gezahlt, Heat +${payment.heatDelta})`
+      : '';
+  return finalizePurchaseWithOptionalRaid(
+    { ...session, board: tipRes.board },
+    payment.patrol,
+    payment.markedCash,
+    payment.raidTriggered,
+    `Wunsch-Tipp „${target.title}“ angepinnt (${cost.toLocaleString('de-DE')} €)${suffix}.`,
+  );
+}
+
+export function buyPoliceScannerAtShop(
+  session: GameSessionState,
+  paymentSource: PaymentSource = 'clean',
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.weapon_shop.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Ausrüstung gibt es nur bei Eisen-Karl.',
+    };
+  }
+  if (session.patrol.hasPoliceScanner) {
+    return {
+      ...session,
+      lastNotice: 'Du besitzt bereits einen Polizeifunk-Scanner.',
+    };
+  }
+
+  const payment = applySessionPayment(session, POLICE_SCANNER_COST, paymentSource);
+  if (!payment.ok) {
+    return {
+      ...session,
+      lastNotice: payment.reason ?? 'Zahlung fehlgeschlagen.',
+    };
+  }
+
+  const nextPatrol: PatrolStepState = {
+    ...payment.patrol,
+    hasPoliceScanner: true,
+    policeUnits: payment.patrol.policeUnits.map((unit) => ({
+      ...unit,
+      isRevealed: true,
+    })),
+  };
+  const suffix =
+    paymentSource === 'marked'
+      ? ` (markiert gezahlt, Heat +${payment.heatDelta})`
+      : '';
+  return finalizePurchaseWithOptionalRaid(
+    session,
+    nextPatrol,
+    payment.markedCash,
+    payment.raidTriggered,
+    `Polizeifunk-Scanner gekauft — alle Zivilstreifen enttarnt${suffix}.`,
+  );
+}
+
+export function buyTreatPouchAtShop(
+  session: GameSessionState,
+  paymentSource: PaymentSource = 'clean',
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.weapon_shop.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Ausrüstung gibt es nur bei Eisen-Karl.',
+    };
+  }
+  if (session.ownedItemIds.includes('treat_pouch')) {
+    return {
+      ...session,
+      lastNotice: 'Leckerli-Beutel schon im Gepäck.',
+    };
+  }
+
+  const payment = applySessionPayment(session, TREAT_POUCH_COST, paymentSource);
+  if (!payment.ok) {
+    return {
+      ...session,
+      lastNotice: payment.reason ?? 'Zahlung fehlgeschlagen.',
+    };
+  }
+
+  const suffix =
+    paymentSource === 'marked'
+      ? ` (markiert gezahlt, Heat +${payment.heatDelta})`
+      : '';
+  return finalizePurchaseWithOptionalRaid(
+    {
+      ...session,
+      ownedItemIds: [...session.ownedItemIds, 'treat_pouch'],
+    },
+    payment.patrol,
+    payment.markedCash,
+    payment.raidTriggered,
+    `Leckerli-Beutel gekauft (+2 Leckerli im Hundepark)${suffix}.`,
+  );
+}
+
+export function buyBioSteakAtShop(
+  session: GameSessionState,
+  paymentSource: PaymentSource = 'clean',
+): GameSessionState {
+  if (session.phase !== 'planning') return session;
+  if (!samePos(session.patrol.pos, session.grid.locations.weapon_shop.pos)) {
+    return {
+      ...session,
+      lastNotice: 'Bio-Steaks gibt es bei Eisen-Karl.',
+    };
+  }
+
+  const payment = applySessionPayment(session, BIO_STEAK_COST, paymentSource);
+  if (!payment.ok) {
+    return {
+      ...session,
+      lastNotice: payment.reason ?? 'Zahlung fehlgeschlagen.',
+    };
+  }
+
+  const suffix =
+    paymentSource === 'marked'
+      ? ` (markiert gezahlt, Heat +${payment.heatDelta})`
+      : '';
+  return finalizePurchaseWithOptionalRaid(
+    { ...session, bioSteaks: session.bioSteaks + 1 },
+    payment.patrol,
+    payment.markedCash,
+    payment.raidTriggered,
+    `Bio-Steak gekauft (${session.bioSteaks + 1}× auf Lager)${suffix}.`,
+  );
 }
 
 export function getActiveOffers(

@@ -1,19 +1,28 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import {
+  BIO_STEAK_COST,
   computeLaunderedPayout,
   computeMarkedCashSpendHeat,
   DUDS_DAVE_LAUNDER_CUT,
   FAKE_PASS_MAX_DURABILITY,
   getFakePassPurchaseCost,
+  POLICE_SCANNER_COST,
+  TREAT_POUCH_COST,
 } from '../engine/balance.ts';
 import {
   advanceSessionMovementStep,
   applySessionMinigameResult,
+  buyBioSteakAtShop,
+  buyCustomTipAtPub,
   buyFakePassAtDudsDave,
+  buyPoliceScannerAtShop,
+  buyTreatPouchAtShop,
   cancelSessionRoute,
   createGameSession,
   endSessionDay,
   feedVipDog,
+  fenceVipDogAtPub,
+  getAvailableCustomTips,
   getOffersAtPos,
   launderMarkedCashAtDudsDave,
   previewSessionRoute,
@@ -21,7 +30,9 @@ import {
   resolveVipDogRansom,
   startSessionOpportunity,
   startSessionRoute,
+  toggleSessionBoardMode,
 } from '../engine/gameSession.ts';
+import { getTipCost } from '../engine/opportunityManager.ts';
 import { resolveLocationById, samePos, type GridPos } from '../engine/grid.ts';
 import { MinigameHost } from './components/MinigameHost.tsx';
 import { NewspaperModal } from './components/NewspaperModal.tsx';
@@ -75,6 +86,19 @@ export function App() {
     session.patrol.pos,
     session.grid.locations.duds_dave.pos,
   );
+  const isAtPub = samePos(
+    session.patrol.pos,
+    session.grid.locations.pub.pos,
+  );
+  const isAtWeaponShop = samePos(
+    session.patrol.pos,
+    session.grid.locations.weapon_shop.pos,
+  );
+  const customTips = useMemo(
+    () => getAvailableCustomTips(session),
+    [session],
+  );
+  const hasTreatPouch = snapshot.ownedItemIds.includes('treat_pouch');
   const fakePassCost = getFakePassPurchaseCost(snapshot.heat);
   const fakePassMarkedHeat = computeMarkedCashSpendHeat(fakePassCost);
   const launderAll = computeLaunderedPayout(snapshot.markedCash);
@@ -233,6 +257,17 @@ export function App() {
             <span className="font-bold text-noir-sodium">{snapshot.status}</span>
           </div>
 
+          {(snapshot.hasPoliceScanner || snapshot.bioSteaks > 0) && (
+            <div className="flex flex-col">
+              <span className="text-[10px] text-noir-fog uppercase">Ausrüstung</span>
+              <span className="font-bold text-noir-rain">
+                {snapshot.hasPoliceScanner ? 'Scanner' : ''}
+                {snapshot.hasPoliceScanner && snapshot.bioSteaks > 0 ? ' · ' : ''}
+                {snapshot.bioSteaks > 0 ? `${snapshot.bioSteaks}× Steak` : ''}
+              </span>
+            </div>
+          )}
+
           <button
             type="button"
             onClick={() => setDismissedNewspaperKey(null)}
@@ -380,6 +415,181 @@ export function App() {
                     Lösegeld im Unterschlupf · Hehler im Pub.
                   </div>
                 )}
+              </div>
+            )}
+
+            {isAtPub && session.phase === 'planning' && (
+              <div className="mb-2 space-y-2 border border-noir-plum bg-noir-void p-2 font-dossier text-[11px]">
+                <div className="font-bold tracking-wider text-noir-sodium uppercase">
+                  Pub · Zum Rostigen Nagel
+                </div>
+
+                {snapshot.vipDog !== null && (
+                  <button
+                    type="button"
+                    onClick={() => setSession((prev) => fenceVipDogAtPub(prev))}
+                    className="w-full border border-noir-money bg-noir-teal-shadow px-2 py-1 text-left font-bold text-noir-chalk hover:bg-noir-hideout"
+                  >
+                    VIP-Pudel verhökern (sauber + Status)
+                  </button>
+                )}
+
+                <div className="flex gap-1">
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSession((prev) =>
+                        toggleSessionBoardMode(prev, 'dynamic'),
+                      )
+                    }
+                    className={`flex-1 border px-1.5 py-1 text-[10px] ${
+                      snapshot.boardMode === 'dynamic'
+                        ? 'border-noir-brass bg-noir-amber-deep text-noir-chalk'
+                        : 'border-noir-slate bg-noir-indigo text-noir-fog'
+                    }`}
+                  >
+                    Dynamisch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setSession((prev) => toggleSessionBoardMode(prev, 'free'))
+                    }
+                    className={`flex-1 border px-1.5 py-1 text-[10px] ${
+                      snapshot.boardMode === 'free'
+                        ? 'border-noir-brass bg-noir-amber-deep text-noir-chalk'
+                        : 'border-noir-slate bg-noir-indigo text-noir-fog'
+                    }`}
+                  >
+                    Freie Karte
+                  </button>
+                </div>
+
+                {customTips.length > 0 && (
+                  <div className="space-y-1.5 border-t border-noir-slate pt-1.5">
+                    <div className="text-[10px] text-noir-fog">
+                      Wunsch-Tipps vom Barkeeper
+                    </div>
+                    {customTips.map((tip) => {
+                      const cost = getTipCost(tip);
+                      const heat = computeMarkedCashSpendHeat(cost);
+                      return (
+                        <div key={tip.id} className="space-y-1 border border-noir-curb p-1.5">
+                          <div className="flex justify-between text-[10px] text-noir-ivory">
+                            <span className="truncate">{tip.title}</span>
+                            <span className="shrink-0 text-noir-brass">
+                              {cost.toLocaleString('de-DE')} €
+                            </span>
+                          </div>
+                          <div className="flex gap-1">
+                            <button
+                              type="button"
+                              disabled={snapshot.cash < cost}
+                              onClick={() =>
+                                setSession((prev) =>
+                                  buyCustomTipAtPub(prev, tip.id, 'clean'),
+                                )
+                              }
+                              className="flex-1 border border-noir-brass bg-noir-amber-deep px-1.5 py-0.5 text-[10px] text-noir-chalk hover:bg-noir-amber disabled:opacity-45"
+                            >
+                              Sauber
+                            </button>
+                            <button
+                              type="button"
+                              disabled={snapshot.markedCash < cost}
+                              onClick={() =>
+                                setSession((prev) =>
+                                  buyCustomTipAtPub(prev, tip.id, 'marked'),
+                                )
+                              }
+                              className="flex-1 border border-noir-marked bg-noir-crimson-dark px-1.5 py-0.5 text-[10px] text-noir-chalk hover:bg-noir-crimson disabled:opacity-45"
+                            >
+                              Mark. (+{heat} H)
+                            </button>
+                          </div>
+                        </div>
+                      );
+                    })}
+                  </div>
+                )}
+              </div>
+            )}
+
+            {isAtWeaponShop && session.phase === 'planning' && (
+              <div className="mb-2 space-y-2 border border-noir-crimson bg-noir-void p-2 font-dossier text-[11px]">
+                <div className="font-bold tracking-wider text-noir-siren-red uppercase">
+                  Eisen-Karl · Ausrüstung
+                </div>
+
+                {[
+                  {
+                    key: 'scanner',
+                    label: snapshot.hasPoliceScanner
+                      ? 'Scanner (im Besitz)'
+                      : 'Polizeifunk-Scanner',
+                    desc: 'Enttarnt alle Zivilstreifen sofort',
+                    cost: POLICE_SCANNER_COST,
+                    disabled: snapshot.hasPoliceScanner,
+                    onBuy: (src: 'clean' | 'marked') =>
+                      setSession((prev) => buyPoliceScannerAtShop(prev, src)),
+                  },
+                  {
+                    key: 'pouch',
+                    label: hasTreatPouch
+                      ? 'Leckerli-Beutel (im Besitz)'
+                      : 'Leckerli-Beutel',
+                    desc: '+2 Leckerli im Hundepark',
+                    cost: TREAT_POUCH_COST,
+                    disabled: hasTreatPouch,
+                    onBuy: (src: 'clean' | 'marked') =>
+                      setSession((prev) => buyTreatPouchAtShop(prev, src)),
+                  },
+                  {
+                    key: 'steak',
+                    label: `Bio-Steak (${snapshot.bioSteaks}×)`,
+                    desc: 'Hält den VIP-Pudel 1 Nacht still',
+                    cost: BIO_STEAK_COST,
+                    disabled: false,
+                    onBuy: (src: 'clean' | 'marked') =>
+                      setSession((prev) => buyBioSteakAtShop(prev, src)),
+                  },
+                ].map((item) => {
+                  const heat = computeMarkedCashSpendHeat(item.cost);
+                  return (
+                    <div
+                      key={item.key}
+                      className="space-y-1 border border-noir-curb p-1.5"
+                    >
+                      <div className="flex justify-between text-[10px] text-noir-ivory">
+                        <span>{item.label}</span>
+                        <span className="text-noir-brass">
+                          {item.cost.toLocaleString('de-DE')} €
+                        </span>
+                      </div>
+                      <div className="text-[10px] text-noir-fog">{item.desc}</div>
+                      <div className="flex gap-1">
+                        <button
+                          type="button"
+                          disabled={item.disabled || snapshot.cash < item.cost}
+                          onClick={() => item.onBuy('clean')}
+                          className="flex-1 border border-noir-brass bg-noir-amber-deep px-1.5 py-0.5 text-[10px] text-noir-chalk hover:bg-noir-amber disabled:opacity-45"
+                        >
+                          Sauber
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            item.disabled || snapshot.markedCash < item.cost
+                          }
+                          onClick={() => item.onBuy('marked')}
+                          className="flex-1 border border-noir-marked bg-noir-crimson-dark px-1.5 py-0.5 text-[10px] text-noir-chalk hover:bg-noir-crimson disabled:opacity-45"
+                        >
+                          Mark. (+{heat} H)
+                        </button>
+                      </div>
+                    </div>
+                  );
+                })}
               </div>
             )}
 

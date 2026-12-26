@@ -1,26 +1,35 @@
 import { describe, expect, it } from 'vitest';
 import {
+  BIO_STEAK_COST,
   computeLaunderedPayout,
   computeMarkedCashSpendHeat,
   FAKE_PASS_MAX_DURABILITY,
   getFakePassPurchaseCost,
+  POLICE_SCANNER_COST,
+  TREAT_POUCH_COST,
 } from '../src/engine/balance.ts';
 import {
   advanceSessionMovementStep,
   applySessionMinigameResult,
   applySessionPayment,
+  buyBioSteakAtShop,
+  buyCustomTipAtPub,
   buyFakePassAtDudsDave,
+  buyPoliceScannerAtShop,
+  buyTreatPouchAtShop,
   createGameSession,
   endSessionDay,
   feedVipDog,
   fenceVipDogAtPub,
   getActiveOffers,
+  getAvailableCustomTips,
   launderMarkedCashAtDudsDave,
   previewSessionRoute,
   resolveSessionCheckpoint,
   resolveVipDogRansom,
   startSessionOpportunity,
   startSessionRoute,
+  toggleSessionBoardMode,
 } from '../src/engine/gameSession.ts';
 import {
   DEFAULT_CITY_GRID,
@@ -435,5 +444,60 @@ describe('headless game session controller', () => {
     expect(fenceRes.vipDog).toBeNull();
     expect(fenceRes.patrol.cash).toBe(2800);
     expect(fenceRes.status).toBe(25);
+  });
+
+  it('supports Pub mode toggle + custom tips and Weapon Shop purchases with marked opt-in', () => {
+    const base = createGameSession(1993, { startingCash: 2000 });
+    const atPub = {
+      ...base,
+      patrol: { ...base.patrol, pos: DEFAULT_CITY_GRID.locations.pub.pos },
+    };
+
+    const tips = getAvailableCustomTips(atPub);
+    expect(tips.length).toBeGreaterThan(0);
+    const chosenTip = tips[0];
+    if (!chosenTip) return;
+
+    const withTip = buyCustomTipAtPub(atPub, chosenTip.id, 'clean');
+    expect(withTip.board.activeOffers.some((o) => o.opportunityId === chosenTip.id)).toBe(true);
+    expect(withTip.patrol.cash).toBeLessThan(2000);
+
+    const freeBoard = toggleSessionBoardMode(withTip, 'free');
+    expect(freeBoard.board.mode).toBe('free');
+    expect(freeBoard.board.activeOffers.length).toBe(4);
+
+    const atShop = {
+      ...base,
+      markedCash: 1000,
+      patrol: {
+        ...base.patrol,
+        cash: 1000,
+        pos: DEFAULT_CITY_GRID.locations.weapon_shop.pos,
+        policeUnits: [
+          {
+            id: 'uc_1',
+            kind: 'undercover' as const,
+            pos: { x: 1, y: 2 },
+            dir: 'E' as const,
+            cooldownSteps: 0,
+            isRevealed: false,
+          },
+        ],
+      },
+    };
+
+    const withScanner = buyPoliceScannerAtShop(atShop, 'clean');
+    expect(withScanner.patrol.hasPoliceScanner).toBe(true);
+    expect(withScanner.patrol.cash).toBe(1000 - POLICE_SCANNER_COST);
+    expect(withScanner.patrol.policeUnits.every((u) => u.isRevealed)).toBe(true);
+
+    const withPouch = buyTreatPouchAtShop(withScanner, 'marked');
+    expect(withPouch.ownedItemIds).toContain('treat_pouch');
+    expect(withPouch.markedCash).toBe(1000 - TREAT_POUCH_COST);
+    expect(withPouch.patrol.heat).toBe(computeMarkedCashSpendHeat(TREAT_POUCH_COST));
+
+    const withSteak = buyBioSteakAtShop(withPouch, 'clean');
+    expect(withSteak.bioSteaks).toBe(1);
+    expect(withSteak.patrol.cash).toBe(1000 - POLICE_SCANNER_COST - BIO_STEAK_COST);
   });
 });
