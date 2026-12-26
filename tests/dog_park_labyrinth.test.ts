@@ -99,6 +99,26 @@ describe('dog_park_labyrinth headless logic', () => {
     expect(escapedWithDog.status).toBe('success');
     const result = minigameResultSchema.parse(toDogParkResult(escapedWithDog));
     expect(result.outcome).toBe('success');
+
+    // Pudel folgt um Hecken herum per BFS ohne durch Wände zu clippen
+    const wallFollow = stepDogPark(
+      {
+        ...base,
+        guards: [],
+        hasPoodle: true,
+        poodlePos: { x: 2, y: 1 },
+        playerPos: { x: 2, y: 3 },
+      },
+      'none',
+      0.05,
+    );
+    expect(
+      isWalkableParkTile(
+        PARK_HEDGES,
+        Math.round(wallFollow.poodlePos.x),
+        Math.round(wallFollow.poodlePos.y),
+      ),
+    ).toBe(true);
   });
 
   it('supports clean abort and busts on timeout', () => {

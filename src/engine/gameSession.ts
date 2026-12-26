@@ -1038,6 +1038,14 @@ export function startSessionOpportunity(
     };
   }
 
+  if (offer.opportunity.id === 'vip_dog' && session.vipDog !== null) {
+    return {
+      ...session,
+      lastNotice:
+        'Du hast schon einen VIP-Pudel — erst Lösegeld fordern oder im Pub verhökern.',
+    };
+  }
+
   const targetLoc = resolveLocationById(session.grid, offer.opportunity.location);
   if (targetLoc === undefined || !samePos(session.patrol.pos, targetLoc.pos)) {
     return {
@@ -1386,6 +1394,9 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
     rng,
   );
 
+  const nextVipDog: VipDogState | null =
+    session.vipDog !== null ? { ...session.vipDog, fedToday: false } : null;
+
   if (transition.raidTriggered) {
     const reachedLimit = transition.nextDay > session.maxDays;
     const nextBoard = reachedLimit
@@ -1408,11 +1419,16 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
           },
           rng,
         );
+    const raidPatrol: PatrolStepState = {
+      ...transition.state,
+      apRemaining:
+        DAILY_AP_BASE + (reachedLimit ? 0 : nextNewspaper.todayEvent.bonusAp),
+    };
     const chaseSession = buildPoliceChaseSession(
-      transition.state,
+      raidPatrol,
       rng,
       'raid',
-      transition.state.pos,
+      raidPatrol.pos,
       { raidAfterDayLimit: reachedLimit },
     );
 
@@ -1420,7 +1436,8 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
       ...session,
       rngState: rng.getState(),
       day: reachedLimit ? session.maxDays : transition.nextDay,
-      patrol: transition.state,
+      patrol: raidPatrol,
+      vipDog: nextVipDog,
       board: nextBoard,
       newspaper: nextNewspaper,
       dailyReport: EMPTY_DAILY_REPORT,
@@ -1438,6 +1455,7 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
       rngState: rng.getState(),
       day: session.maxDays,
       patrol: transition.state,
+      vipDog: nextVipDog,
       dailyReport: EMPTY_DAILY_REPORT,
       pendingPath: [],
       committedCrimeToday: false,
@@ -1449,47 +1467,46 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
 
   const barkingPenalty = session.vipDog !== null && !session.vipDog.fedToday;
   const barkingHeat = barkingPenalty ? VIP_DOG_BARKING_HEAT : 0;
-  const nextVipDog: VipDogState | null =
-    session.vipDog !== null ? { ...session.vipDog, fedToday: false } : null;
-
   const extraDecay = session.newspaper.todayEvent.extraNightlyHeatDecay;
-  const afterBarking = applyHeatDelta(transition.state.heat, barkingHeat);
-  if (afterBarking.raidTriggered) {
-    const reachedLimit = transition.nextDay > session.maxDays;
-    const nextBoard = reachedLimit
-      ? session.board
-      : advanceOpportunityDay(
-          session.board,
-          OPPORTUNITY_CATALOG,
-          transition.nextDay,
-          rng,
-        );
-    const nextNewspaper = reachedLimit
-      ? session.newspaper
-      : advanceNewspaper(
-          session.newspaper,
-          transition.nextDay,
-          {
-            ...session.dailyReport,
-            raidTriggered: true,
-            barkingPenaltyApplied: true,
-            retreatedToHideout: transition.retreatedToHideout,
-          },
-          rng,
-        );
+  const afterNightModifiers = applyHeatDelta(
+    transition.state.heat,
+    barkingHeat - extraDecay,
+  );
+  if (afterNightModifiers.raidTriggered) {
+    const nextBoard = advanceOpportunityDay(
+      session.board,
+      OPPORTUNITY_CATALOG,
+      transition.nextDay,
+      rng,
+    );
+    const nextNewspaper = advanceNewspaper(
+      session.newspaper,
+      transition.nextDay,
+      {
+        ...session.dailyReport,
+        raidTriggered: true,
+        barkingPenaltyApplied: true,
+        retreatedToHideout: transition.retreatedToHideout,
+      },
+      rng,
+    );
+    const raidPatrol: PatrolStepState = {
+      ...transition.state,
+      heat: RAID_TRIGGER_HEAT,
+      apRemaining: DAILY_AP_BASE + nextNewspaper.todayEvent.bonusAp,
+    };
     const chaseSession = buildPoliceChaseSession(
-      { ...transition.state, heat: RAID_TRIGGER_HEAT },
+      raidPatrol,
       rng,
       'raid',
-      transition.state.pos,
-      { raidAfterDayLimit: reachedLimit },
+      raidPatrol.pos,
     );
 
     return {
       ...session,
       rngState: rng.getState(),
-      day: reachedLimit ? session.maxDays : transition.nextDay,
-      patrol: { ...transition.state, heat: RAID_TRIGGER_HEAT },
+      day: transition.nextDay,
+      patrol: raidPatrol,
       vipDog: nextVipDog,
       board: nextBoard,
       newspaper: nextNewspaper,
@@ -1502,10 +1519,7 @@ export function endSessionDay(session: GameSessionState): GameSessionState {
     };
   }
 
-  const adjustedHeat =
-    extraDecay > 0
-      ? applyHeatDelta(afterBarking.heat, -extraDecay).heat
-      : afterBarking.heat;
+  const adjustedHeat = afterNightModifiers.heat;
 
   const nextNewspaper = advanceNewspaper(
     session.newspaper,

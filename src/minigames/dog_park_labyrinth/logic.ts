@@ -340,15 +340,21 @@ export function stepDogPark(
       }
     }
   } else {
-    const dx = nextPlayer.x - nextPoodle.x;
-    const dy = nextPlayer.y - nextPoodle.y;
-    const dist = Math.hypot(dx, dy);
+    const dist = Math.hypot(nextPlayer.x - nextPoodle.x, nextPlayer.y - nextPoodle.y);
     if (dist > 0.75) {
-      const followMove = Math.min(dist - 0.6, PARK_PLAYER_SPEED * dt);
-      nextPoodle = {
-        x: nextPoodle.x + (dx / dist) * followMove,
-        y: nextPoodle.y + (dy / dist) * followMove,
-      };
+      const startTile = { x: Math.round(nextPoodle.x), y: Math.round(nextPoodle.y) };
+      const playerTile = { x: Math.round(nextPlayer.x), y: Math.round(nextPlayer.y) };
+      const stepTile = findNextStepTowards(state.hedges, startTile, playerTile);
+      const dx = stepTile.x - nextPoodle.x;
+      const dy = stepTile.y - nextPoodle.y;
+      const len = Math.hypot(dx, dy);
+      if (len > 0.02) {
+        const followMove = Math.min(len, PARK_PLAYER_SPEED * dt);
+        nextPoodle = {
+          x: nextPoodle.x + (dx / len) * followMove,
+          y: nextPoodle.y + (dy / len) * followMove,
+        };
+      }
     }
   }
 

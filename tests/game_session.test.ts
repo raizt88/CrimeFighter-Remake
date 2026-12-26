@@ -3,6 +3,7 @@ import {
   BIO_STEAK_COST,
   computeLaunderedPayout,
   computeMarkedCashSpendHeat,
+  DAILY_AP_BASE,
   FAKE_PASS_MAX_DURABILITY,
   getFakePassPurchaseCost,
   POLICE_SCANNER_COST,
@@ -31,11 +32,8 @@ import {
   startSessionRoute,
   toggleSessionBoardMode,
 } from '../src/engine/gameSession.ts';
-import {
-  DEFAULT_CITY_GRID,
-  resolveLocationById,
-  samePos,
-} from '../src/engine/grid.ts';
+import { DEFAULT_CITY_GRID, resolveLocationById, samePos } from '../src/engine/grid.ts';
+import { NEWSPAPER_EVENTS } from '../src/engine/newspaper.ts';
 import type { PoliceUnit } from '../src/engine/police.ts';
 
 describe('headless game session controller', () => {
@@ -400,6 +398,46 @@ describe('headless game session controller', () => {
       heatDelta: 0,
     });
     expect(captured.vipDog).not.toBeNull();
+
+    // Zweiter Start von vip_dog im free-Modus darf vorhandenen Pudel nicht überschreiben
+    const blockedRestart = startSessionOpportunity(
+      { ...captured, patrol: { ...captured.patrol, pos: parkLoc.pos } },
+      'vip_dog',
+    );
+    expect(blockedRestart.phase).toBe('planning');
+
+    // calm_press (-4) gleicht Pudel-Gebell (+8) vor Razzia-Prüfung aus: 100 - 4(Crime) + 8 - 4 = 98 (keine Razzia)
+    const calmEvent = NEWSPAPER_EVENTS.find((e) => e.id === 'calm_press');
+    const quietEvent = NEWSPAPER_EVENTS.find((e) => e.id === 'quiet_city');
+    expect(calmEvent && quietEvent).toBeTruthy();
+    if (calmEvent && quietEvent) {
+      const savedByPress = endSessionDay({
+        ...captured,
+        newspaper: { ...captured.newspaper, todayEvent: calmEvent },
+        patrol: {
+          ...captured.patrol,
+          pos: DEFAULT_CITY_GRID.locations.hideout.pos,
+          heat: 98,
+        },
+      });
+      expect(savedByPress.phase).toBe('planning');
+      expect(savedByPress.patrol.heat).toBe(98);
+
+      // Nacht-Razzia behält bonusAp von quiet_city und setzt fedToday zurück
+      const raidWithBonusAp = endSessionDay({
+        ...captured,
+        vipDog: { isPoliceChiefDog: false, fedToday: true, bonusCash: 0, eventHeatDelta: 0 },
+        newspaper: { ...captured.newspaper, tomorrowEvent: quietEvent },
+        patrol: {
+          ...captured.patrol,
+          pos: DEFAULT_CITY_GRID.locations.bank.pos,
+          heat: 97,
+        },
+      });
+      expect(raidWithBonusAp.phase).toBe('minigame');
+      expect(raidWithBonusAp.patrol.apRemaining).toBe(DAILY_AP_BASE + quietEvent.bonusAp);
+      expect(raidWithBonusAp.vipDog?.fedToday).toBe(false);
+    }
 
     // Ohne Bio-Steak bellt der Pudel nachts: 20 - 4 (Crime-Tag) + 8 (Gebell) = 24
     const unfedNight = endSessionDay({
